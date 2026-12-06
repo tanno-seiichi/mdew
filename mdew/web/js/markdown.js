@@ -96,6 +96,27 @@ function startsBlock(a_line, a_next, a_inParagraph) {
 }
 
 /**
+ * ブロックの間の空行の分だけ置く、空の行（空の段落・項目の上の空き）の数。Markdown の決まりでは、
+ * 空行がいくつ続いても段落の区切り1つだが、ここでは、空行1つの区切りの後ろに続く空行2つごとに、空の段落を1つ
+ * 表示する（空行2つは区切りだけ、3つ・4つは空の段落1つ、5つ・6つは2つ）。保存する時は、空の段落1つを空行2つとして
+ * 書き出す（Editor.serialize・serializeList）。
+ * @param {number} a_blankLines ブロックの間の空行の数
+ * @returns {number} 空の行の数
+ */
+export function gapLineCount(a_blankLines) {
+  return Math.max(0, Math.floor((a_blankLines - 1) / 2));
+}
+
+/**
+ * ブロックの間の元テキスト（前のブロックの最後の行の末尾から、次のブロックの先頭まで）にある空行の数。
+ * @param {string} a_separator ブロックの間の元テキスト
+ * @returns {number} 空行の数
+ */
+export function blankLinesIn(a_separator) {
+  return Math.max(0, (a_separator.match(/\n/g) || []).length - 1);
+}
+
+/**
  * 行の配列をブロックの配列にする。引用・リストの中身は、記号や字下げを外した行で再帰的に呼ぶ。
  * @param {string[]} a_lines 行の配列（改行を含まない）
  * @returns {object[]} ブロックの配列。各ブロックには種類（type）ごとの内容と、元の行の範囲
@@ -228,6 +249,10 @@ function parseList(a_lines, a_start) {
   const markerKind = ordered ? first[2].slice(-1) : first[2];
   const list = { type: 'list', ordered, startNumber: ordered ? parseInt(first[2], 10) : 1, marker: first[2], items: [], loose: false };
   let i = a_start;
+  // 項目の上に置く空の行の数（項目の間の空行が3つ以上ある時。gapLineCount）
+  let gap = 0;
+  // 項目の前にあった空行の数（編集して保存する時に、同じ数の空行を書くため。serializeList）
+  let blank = 0;
   while (i < a_lines.length) {
     const m = a_lines[i].match(RE_LIST_ITEM);
     if (!m) break;
@@ -264,6 +289,8 @@ function parseList(a_lines, a_start) {
       i++;
     }
     const children = parseLines(content);
+    // 項目の中のブロックの前にあった空行の数（項目の文字と入れ子のリストの間の空行を、保存する時に残すため。renderBlock）
+    for (let c = 1; c < children.length; c++) children[c].blankBefore = children[c].lineStart - children[c - 1].lineEnd;
     let task = null;
     const head = children[0];
     if (head && 'paragraph' === head.type) {
@@ -273,7 +300,9 @@ function parseList(a_lines, a_start) {
         head.text = head.text.slice(t[0].length);
       }
     }
-    list.items.push({ children, task });
+    list.items.push({ children, task, gap, blank });
+    gap = 0;
+    blank = 0;
     // 項目の間の空行
     let k = i;
     while (k < a_lines.length && isBlank(a_lines[k])) k++;
@@ -281,6 +310,8 @@ function parseList(a_lines, a_start) {
     if (k > i && nextItem && nextItem[1].length <= 3 &&
         (/\d/.test(nextItem[2]) ? nextItem[2].slice(-1) : nextItem[2]) === markerKind) {
       list.loose = true;
+      gap = gapLineCount(k - i);
+      blank = k - i;
       i = k;
     }
   }
@@ -389,7 +420,9 @@ export function renderBlock(a_block) {
     case 'list': {
       const tag = a_block.ordered ? 'ol' : 'ul';
       const startAttr = a_block.ordered && 1 !== a_block.startNumber ? ` start="${a_block.startNumber}"` : '';
-      const items = a_block.items.map((item) => {
+      // 項目の文字との間に空行があった入れ子のリスト（保存する時に空行を残す。serializeList）
+      const blankBeforeAttr = a_block.blankBefore > 0 ? ` data-blank-before="${a_block.blankBefore}"` : '';
+      const items = a_block.items.map((item, itemIndex) => {
         const [first, ...rest] = item.children;
         // 入れ子のリストから始まる項目（「-」だけの行の下に入れ子の項目がある）は、項目自身の行（<br>）を置く。
         // 無いと、項目の記号と入れ子のリストの記号が同じ行に並ぶため
@@ -397,23 +430,41 @@ export function renderBlock(a_block) {
           : (first ? ('list' === first.type ? '<br>' : '') + renderBlock(first) : '');
         inner += rest.map(renderBlock).join('');
         const box = null === item.task ? '' : `<input type="checkbox" contenteditable="false"${item.task ? ' checked' : ''}>`;
-        return `<li${null === item.task ? '' : ' class="task"'}>${box}${inner || '<br>'}</li>`;
+        // 項目の間の空行が3つ以上ある時は、上を空けて表示する（gapLineCount。app.css の li[data-gap]）
+        const gapAttr = item.gap ? ` data-gap="${item.gap}"` : '';
+        // 項目の間に空行を入れたリストでは、項目の前の空行の数を覚えておく（保存する時に同じ数の空行を書く。serializeList）
+        const blankAttr = a_block.loose && itemIndex > 0 ? ` data-blank="${item.blank}"` : '';
+        return `<li${null === item.task ? '' : ' class="task"'}${gapAttr}${blankAttr}>${box}${inner || '<br>'}</li>`;
       }).join('');
-      return `<${tag}${startAttr} data-marker="${escapeHtml(a_block.marker)}">${items}</${tag}>`;
+      const looseAttr = a_block.loose ? ' data-loose="1"' : '';
+      return `<${tag}${startAttr} data-marker="${escapeHtml(a_block.marker)}"${looseAttr}${blankBeforeAttr}>${items}</${tag}>`;
     }
     default:
       return '';
   }
 }
 
+/** 画像だけの行（前後の空白を除いて、画像の記法だけが並んだ行）。画像の記法は、<img ...>・![文字](参照先)・
+ * それらをリンクにしたもの（[<img ...>](URL)・[![文字](参照先)](URL)）。 */
+const RE_IMAGE_ONLY_LINE = /^(?:(?:<img\b[^>]*>|!\[[^\]]*\]\((?:[^()]|\([^()]*\))+\)|\[(?:<img\b[^>]*>|!\[[^\]]*\]\((?:[^()]|\([^()]*\))+\))\]\((?:[^()]|\([^()]*\))+\))\s*)+$/i;
+
+/**
+ * 画像だけの行か（renderInline の改行の表示に使う）。
+ * @param {string} a_line 行
+ * @returns {boolean}
+ */
+function isImageOnlyLine(a_line) {
+  return RE_IMAGE_ONLY_LINE.test(a_line.trim());
+}
+
 /**
  * 段落などの中の書式（太字・リンク・画像・インラインコード等）を HTML にする。
  * CommonMark の規則を簡略化したもの。閉じ側の記号が見つからない場合は、記号を文字のまま表示する。
  * 先頭から1文字ずつ見て、書式の始まりの記号があればその書式として読み、無ければ文字として出力する。
- * 文中にそのまま書かれたメールアドレスは、mailto のリンクとして表示する（GitHub と同じ。保存する時は書いたままにする。
- * data-bare="1" の印を付け、serializeInline でリンクの文字だけを書き出す）。
+ * 文中にそのまま書かれたメールアドレス・URL（http:// ・ https:// で始まるもの）は、リンクとして表示する（GitHub と同じ。
+ * 保存する時は書いたままにする。data-bare="1" の印を付け、serializeInline でリンクの文字だけを書き出す）。
  * @param {string} a_text 段落・見出し・セル等の Markdown の文字列（段落内の改行を含んでよい）
- * @param {boolean} [a_inLink] リンクの文字の中か（リンクの中のメールアドレスは、リンクにしない）
+ * @param {boolean} [a_inLink] リンクの文字の中か（リンクの中のメールアドレス・URL は、リンクにしない）
  * @returns {string} HTML
  */
 export function renderInline(a_text, a_inLink = false) {
@@ -431,7 +482,14 @@ export function renderInline(a_text, a_inLink = false) {
     // 改行（ソースの1行の終わり）。既定は mde と同じく見た目も改行する。「空行が入るまで改行しない」の時は、
     // 文字の改行のまま置く（ブラウザが空白として表示する。保存する時はそのまま改行になる）
     if ('\n' === ch) {
-      out += s_joinSoftBreaks ? '\n' : '<br data-soft="1">';
+      // 画像だけの行は、「空行が入るまで改行しない」の時も、前後の行とつなげずにその行だけで表示する（mde と同じ）
+      let join = s_joinSoftBreaks;
+      if (join) {
+        const lineStart = s.lastIndexOf('\n', i - 1) + 1;
+        const nextEnd = s.indexOf('\n', i + 1);
+        join = !isImageOnlyLine(s.slice(lineStart, i)) && !isImageOnlyLine(s.slice(i + 1, nextEnd < 0 ? s.length : nextEnd));
+      }
+      out += join ? '\n' : '<br data-soft="1">';
       i++;
       continue;
     }
@@ -502,8 +560,18 @@ export function renderInline(a_text, a_inLink = false) {
     if ('*' === ch || '_' === ch || '~' === ch || '=' === ch) {
       const em = parseEmphasisAt(s, i);
       if (em) {
-        out += `<${em.tag}>${renderInline(em.inner, a_inLink)}</${em.tag}>`;
+        const mark = em.mark ? ` data-mark="${em.mark}"` : '';
+        out += `<${em.tag}${mark}>${renderInline(em.inner, a_inLink)}</${em.tag}>`;
         i = em.end;
+        continue;
+      }
+    }
+    // そのまま書かれた URL（http:// ・ https:// で始まり、前が英数字・URL の一部になる文字でない所から始まるもの）
+    if (!a_inLink && ('h' === ch || 'H' === ch) && !RE_URL_PREV_CHAR.test(s[i - 1] || '')) {
+      const m = s.slice(i).match(RE_BARE_URL);
+      if (m) {
+        out += `<a href="${escapeHtml(m[0])}" data-bare="1">${escapeHtml(m[0])}</a>`;
+        i += m[0].length;
         continue;
       }
     }
@@ -529,6 +597,33 @@ export function renderInline(a_text, a_inLink = false) {
 export const RE_BARE_EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}(?![A-Za-z0-9-]|\.[A-Za-z0-9])/;
 /** メールアドレスの直前にあると、そこからはメールアドレスとみなさない文字（メールアドレス・URL の一部になる文字）。 */
 export const RE_EMAIL_PREV_CHAR = /[A-Za-z0-9._%+\-/@]/;
+
+/** URL の途中に使える文字（RFC 3986 の文字のうち、Markdown の記号と紛らわしい「*」「[」「]」と、括弧を除いたもの）。 */
+const URL_CHAR = "[A-Za-z0-9\\-._~:/?#@!$&'+,;=%]";
+/** URL の中の、対になった括弧（「https://ja.wikipedia.org/wiki/A_(B)」等）。 */
+const URL_PAREN = `\\(${URL_CHAR}*\\)`;
+/**
+ * 文中にそのまま書かれた URL（文字列の先頭から。http:// ・ https:// で始まるもの）。空白・日本語の文字・「<」「>」「"」等の
+ * URL に使えない文字の手前までを URL とする。最後の文の句読点（「.」「,」「:」「;」「!」「?」）・引用符・「_」「~」、対に
+ * なっていない閉じ括弧は含めない（GitHub と同じ。mde の MarkdownConverter.BARE_URL_PATTERN と同じ）。
+ */
+export const RE_BARE_URL = new RegExp(
+  `^https?://[A-Za-z0-9](?:(?:${URL_CHAR}|${URL_PAREN})*(?:[A-Za-z0-9\\-/#=&%+$@]|${URL_PAREN}))?`, 'i');
+/** URL の直前にあると、そこからは URL とみなさない文字（英数字・URL の一部になる文字・HTML の属性の値の「="」）。 */
+export const RE_URL_PREV_CHAR = /[A-Za-z0-9._%+\-/@:="]/;
+
+/**
+ * 文中にそのまま書いたメールアドレス・URL のリンク（data-bare）の、今のリンク先（リンクの文字が書き直されていても、
+ * 今の文字から作る）。それ以外のリンクは href。
+ * @param {HTMLAnchorElement} a_link リンク
+ * @returns {string} リンク先
+ */
+export function linkTarget(a_link) {
+  const href = a_link.getAttribute('href') || '';
+  if (!a_link.dataset.bare) return href;
+  const text = a_link.textContent.replace(/\u200b/g, '').trim();
+  return href.toLowerCase().startsWith('mailto:') ? `mailto:${text}` : text;
+}
 
 /**
  * インラインコードの閉じ側（開き側と同じ数のバッククォート）を探す。
@@ -619,6 +714,8 @@ function parseLinkAt(a_s, a_pos) {
  */
 function parseEmphasisAt(a_s, a_pos) {
   const ch = a_s[a_pos];
+  // 「*」は、太字と斜体が重なった「***」や、閉じ側の「*」が続いた「****」も読めるよう、別に読む（parseStarEmphasisAt）
+  if ('*' === ch) return parseStarEmphasisAt(a_s, a_pos);
   const prev = a_s[a_pos - 1] || '';
   const doubled = a_s[a_pos + 1] === ch;
   if (('~' === ch || '=' === ch) && !doubled) return null;
@@ -646,9 +743,153 @@ function parseEmphasisAt(a_s, a_pos) {
     if ('_' === ch && /[\p{L}\p{N}]/u.test(next)) { j = k + 1; continue; }
     // 取り消し線は <s>（ブラウザ標準の取り消し線の切り替え（execCommand）が <del> を解除できないため）
     const tag = '~' === ch ? 's' : '=' === ch ? 'mark' : 2 === len ? 'strong' : 'em';
-    return { tag, inner: a_s.slice(a_pos + len, k), end: k + len };
+    // 「_」で囲んだ斜体は、保存する時も「_」で書く（mark。serializeInline）
+    return { tag, inner: a_s.slice(a_pos + len, k), end: k + len, mark: 'em' === tag && '_' === ch ? '_' : '' };
   }
   return null;
+}
+
+/**
+ * 「*」で始まる **太字**・*斜体* を読む（mde の TryParseEmphasis と同じ考え方）。
+ *  - 「***」で始まる時は、斜体を外側として読み（「***a***」「***a** b*」）、読めなければ太字を外側にする（「***a* b**」）
+ *  - 太字の閉じ側が3つ以上の「*」の並び（「**a *b***」「**a *b****c*」）の時は、中身に閉じていない「*」が残っていれば、
+ *    並びの2つ目から2つを太字の閉じとする（1つ目は中身の斜体の閉じ。残りは、後ろの書式の開き側）
+ *  - 斜体の中身の中の「**」は、太字として飛ばして閉じ側を探す。太字として読めない「**」の1つ目は、閉じ側にしてよい
+ * 開き側の後ろ・閉じ側の前が空白の場合と、中身が空の場合は書式にしない。インラインコードの中の「*」は使わない。
+ * @param {string} a_s 文字列
+ * @param {number} a_pos 開き側の「*」の位置
+ * @returns {{tag:string, inner:string, end:number, mark:string}|null} parseEmphasisAt と同じ
+ */
+function parseStarEmphasisAt(a_s, a_pos) {
+  const run = countRun(a_s, a_pos, '*');
+  const after = a_s[a_pos + run] || '';
+  if ('' === after || /\s/.test(after)) return null;
+  if (run >= 3) {
+    // 斜体を外側にする読み方と、太字を外側にする読み方（中身が斜体で始まる時だけ。「***a**」は、1つ目の「*」を文字として
+    // 読む）の両方で読めたら、内側の書式が先に閉じる方にする（「***a* b**」は太字が外側、「***a** b*」は斜体が外側）
+    const italic = parseStarItalic(a_s, a_pos, true);
+    const bold = parseStarBold(a_s, a_pos);
+    const boldInner = bold ? parseStarItalic(bold.inner, 0, false) : null;
+    if (!boldInner) return italic;
+    if (!italic) return bold;
+    const italicInner = parseStarBold(a_s, a_pos + 1);
+    return a_pos + 2 + boldInner.end < (italicInner ? italicInner.end : Infinity) ? bold : italic;
+  }
+  if (2 === run) return parseStarBold(a_s, a_pos);
+  return parseStarItalic(a_s, a_pos, false);
+}
+
+/**
+ * a_pos からの **太字** を読む（parseStarEmphasisAt 参照）。
+ * @param {string} a_s 文字列
+ * @param {number} a_pos 開き側の「**」の位置
+ * @returns {{tag:string, inner:string, end:number, mark:string}|null}
+ */
+function parseStarBold(a_s, a_pos) {
+  const start = a_pos + 2;
+  let j = start;
+  while (j <= a_s.length) {
+    let k = indexOfOutsideCode(a_s, '**', j);
+    if (k < 0) return null;
+    if (k === start || '\\' === a_s[k - 1]) { j = k + 1; continue; } // 中身は1文字以上
+    const run = countRun(a_s, k, '*');
+    if (/\s/.test(a_s[k - 1])) { j = k + run; continue; }
+    // 閉じ側が3つ以上の並び：中身に閉じていない「*」（1つだけの並びが奇数個）があれば、その閉じの後ろの2つを使う
+    if (run >= 3 && 1 === countSingleStars(a_s, start, k) % 2) k += 1;
+    return { tag: 'strong', inner: a_s.slice(start, k), end: k + 2, mark: '' };
+  }
+  return null;
+}
+
+/**
+ * a_pos からの *斜体* を読む（parseStarEmphasisAt 参照）。
+ * @param {string} a_s 文字列
+ * @param {number} a_pos 開き側の「*」の位置
+ * @param {boolean} a_triple 開き側が「***」の並びか（開き側の直後の「**」を、中身の太字の開き側として読む）
+ * @returns {{tag:string, inner:string, end:number, mark:string}|null}
+ */
+function parseStarItalic(a_s, a_pos, a_triple) {
+  const start = a_pos + 1;
+  if (!a_triple && '*' === a_s[start]) return null;
+  let j = start;
+  while (j < a_s.length) {
+    const k = indexOfOutsideCode(a_s, '*', j);
+    if (k < 0) return null;
+    if ('\\' === a_s[k - 1]) { j = k + 1; continue; }
+    const run = countRun(a_s, k, '*');
+    // 「*x***y**」のような、斜体の閉じと太字の開きが続いた並び：並びの前後が空白でなく、長さが CommonMark の「3の倍数の
+    // 規則」に当たらない（1＋並びの長さが3の倍数でない）時は、並びの1つ目を斜体の閉じにする（「*a**b**c*」の「**」は太字の開き）
+    if (run >= 2 && k > start && !/\s/.test(a_s[k - 1]) && 0 !== (1 + run) % 3) {
+      return { tag: 'em', inner: a_s.slice(start, k), end: k + 1, mark: '' };
+    }
+    if (run >= 2 || (a_triple && k === start)) {
+      // 中身の中の太字：その閉じ側の後ろから探し直す
+      const bold = parseStarBold(a_s, k);
+      if (bold) { j = bold.end; continue; }
+      if (k === start) return null;
+    }
+    if (k === start || /\s/.test(a_s[k - 1])) { j = k + run; continue; }
+    return { tag: 'em', inner: a_s.slice(start, k), end: k + 1, mark: '' };
+  }
+  return null;
+}
+
+/**
+ * a_pos から続く a_ch の並びの長さ。
+ * @param {string} a_s 文字列
+ * @param {number} a_pos 位置
+ * @param {string} a_ch 文字
+ * @returns {number}
+ */
+function countRun(a_s, a_pos, a_ch) {
+  let k = a_pos;
+  while (a_ch === a_s[k]) k++;
+  return k - a_pos;
+}
+
+/**
+ * a_from〜a_to の間の、1つだけの「*」の並びの数（インラインコードの中・エスケープした「*」は数えない）。
+ * @param {string} a_s 文字列
+ * @param {number} a_from 数え始める位置
+ * @param {number} a_to 数え終わる位置（含まない）
+ * @returns {number}
+ */
+function countSingleStars(a_s, a_from, a_to) {
+  let count = 0;
+  let k = a_from;
+  while (k < a_to) {
+    const star = indexOfOutsideCode(a_s, '*', k);
+    if (star < 0 || star >= a_to) break;
+    if ('\\' === a_s[star - 1]) { k = star + 1; continue; } // エスケープした「*」は数えない
+    const run = Math.min(countRun(a_s, star, '*'), a_to - star);
+    if (1 === run) count++;
+    k = star + run;
+  }
+  return count;
+}
+
+/**
+ * a_from から a_value を探す。インラインコード（`…`）の中にあるものは飛ばす。
+ * @param {string} a_s 文字列
+ * @param {string} a_value 探す文字列
+ * @param {number} a_from 探し始める位置
+ * @returns {number} 見つかった位置。無ければ -1
+ */
+function indexOfOutsideCode(a_s, a_value, a_from) {
+  let from = a_from;
+  while (from <= a_s.length) {
+    const k = a_s.indexOf(a_value, from);
+    const tick = a_s.indexOf('`', from);
+    if (tick < 0 || (k >= 0 && k < tick)) return k;
+    const ticks = countRun(a_s, tick, '`');
+    const close = '\\' === a_s[tick - 1] ? -1 : findCodeClose(a_s, tick + ticks, ticks);
+    if (close < 0) {
+      from = tick + ticks;
+      continue;
+    }
+    from = close + ticks;
+  }
+  return -1;
 }
 
 /**
@@ -699,8 +940,9 @@ function tagAttribute(a_tag, a_name) {
   return t.value;
 }
 
-/** HTML の画像のタグの style のうち、表示に使うもの（大きさ・余白・配置。他は無視する）。 */
-const ALLOWED_IMAGE_STYLES = /^(?:width|height|max-width|max-height|min-width|min-height|margin(?:-[a-z]+)?|vertical-align|float|border(?:-[a-z]+)?|border-radius)$/;
+/** HTML の画像のタグの style のうち、表示に使うもの（大きさ・余白・配置。他は無視する）。zoom は、
+ * style="zoom:50%;" の形で大きさを変えた画像のため。 */
+const ALLOWED_IMAGE_STYLES = /^(?:width|height|max-width|max-height|min-width|min-height|zoom|margin(?:-[a-z]+)?|vertical-align|float|border(?:-[a-z]+)?|border-radius)$/;
 
 /**
  * HTML の画像のタグ（<img src="..." alt="..." width="..." style="...">）を、画面の img 要素にする。
@@ -728,6 +970,56 @@ function renderImageTag(a_tag) {
 }
 
 /**
+ * HTML のタグから、属性を取り除く（値の無い属性も）。
+ * @param {string} a_tag タグの文字列
+ * @param {string} a_name 属性の名前
+ * @returns {string} タグの文字列
+ */
+function removeTagAttribute(a_tag, a_name) {
+  return a_tag.replace(new RegExp(`\\s+${a_name}(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s"'>/]+))?(?=[\\s/>])`, 'gi'), '');
+}
+
+/**
+ * HTML のタグの最後（「>」・「/>」の前）に、属性を加える。
+ * @param {string} a_tag タグの文字列
+ * @param {string} a_name 属性の名前
+ * @param {string} a_value 属性の値
+ * @returns {string} タグの文字列
+ */
+function addTagAttribute(a_tag, a_name, a_value) {
+  const m = a_tag.match(/\s*(\/?)>$/);
+  return `${a_tag.slice(0, m.index)} ${a_name}="${escapeHtml(a_value)}"${m[1] ? ' />' : '>'}`;
+}
+
+/**
+ * 画像の大きさを変えた後の、画像の書き方（右クリックの「画像のサイズ」）。大きさは width 属性で書く（GitHub・VS Code の
+ * プレビュー等、ほかのアプリでも同じ大きさで表示される）。それまでの大きさの指定（width・height 属性と、style の width・
+ * height・zoom）は取り除き、他の属性・style はそのまま残す。「![文字](参照先)」の形で書かれていた画像は、HTML のタグにする。
+ * 大きさの指定を外した（a_width が 0）結果、タグに src・alt・title しか残らない時は、「![文字](参照先)」の形に戻す（null を返す）。
+ * @param {HTMLImageElement} a_img 画面の img 要素
+ * @param {number} a_width 幅（px）。0 の時は大きさの指定を外す（元の大きさ）
+ * @returns {string|null} HTML のタグ。「![文字](参照先)」の形にする時は null
+ */
+export function imageMarkupWithWidth(a_img, a_width) {
+  let tag = a_img.dataset.html;
+  if (!tag) {
+    const title = a_img.getAttribute('title');
+    tag = `<img src="${escapeHtml(imageSource(a_img))}" alt="${escapeHtml(a_img.getAttribute('alt') || '')}"`
+      + `${title ? ` title="${escapeHtml(title)}"` : ''} />`;
+  }
+  tag = removeTagAttribute(removeTagAttribute(tag, 'width'), 'height');
+  const style = tagAttribute(tag, 'style');
+  if (null !== style) {
+    tag = removeTagAttribute(tag, 'style');
+    const rest = style.split(';').map((d) => d.trim()).filter((d) => d && !/^(?:width|height|zoom)\s*:/i.test(d));
+    if (rest.length) tag = addTagAttribute(tag, 'style', `${rest.join('; ')};`);
+  }
+  if (a_width) return addTagAttribute(tag, 'width', String(a_width));
+  const others = ['src', 'alt', 'title'].reduce((a_rest, a_name) => removeTagAttribute(a_rest, a_name), tag);
+  return /^<img\s*\/?>$/i.test(others) ? null : tag;
+}
+
+/**
  * 画面の img 要素の、書かれたままの参照先（imageSrcAttrs で data-src に残したもの。無ければ src 属性）。
  * @param {Element} a_img img 要素
  * @returns {string}
@@ -749,7 +1041,8 @@ export function escapeText(a_text) {
   t = t.replace(/\\(?=[!-/:-@[-`{-~])/g, '\\\\');
   t = t.replace(/[*`]/g, '\\$&');
   t = t.replace(/~~/g, '\\~\\~').replace(/==/g, '\\=\\=');
-  t = t.replace(/(^|[^\p{L}\p{N}])_|_(?=[^\p{L}\p{N}]|$)/gu, (m) => m.replace('_', '\\_'));
+  // 単語の途中でない「_」（前か後ろが英数字でない）はエスケープする（「__」の2つ目も漏らさないよう、前の文字は先読みで見る）
+  t = t.replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_');
   t = t.replace(/<(?=[a-zA-Z/!])/g, '\\<');
   // 「[」は、後ろに「](」「][」が続いてリンクと誤解される場合だけエスケープする（[画像] 等はそのまま）
   if (/\]\(|\]\[/.test(t)) t = t.replace(/\[/g, '\\[');
@@ -774,66 +1067,338 @@ function titlePart(a_title) {
   return a_title ? ` "${a_title.replace(/"/g, '\\"')}"` : '';
 }
 
+/** 書式の要素 → 書式の名前（serializeInline）。b：太字、i：斜体、s：取り消し線、m：ハイライト、u：下線。 */
+const FORMAT_KIND = { STRONG: 'b', B: 'b', EM: 'i', I: 'i', DEL: 's', S: 's', STRIKE: 's', MARK: 'm', U: 'u' };
+
+/** 範囲が同じ長さの書式を開く時の順（外側から。mde の InlineStyles.STACKABLE_ORDER と同じ考え方）。 */
+const FORMAT_ORDER_LIST = ['s', 'b', 'i', 'm', 'u'];
+
+/** 書式の記号（開き側・閉じ側）。斜体の記号（「*」か「_」）は、書き出す時に決める（serializeInline）。 */
+const FORMAT_MARKERS = { b: ['**', '**'], s: ['~~', '~~'], m: ['==', '=='], u: ['<u>', '</u>'] };
+
+/** 英数字等の単語の文字（「_」の斜体の前後に来ると、「_」が単語の途中の文字として読まれる）。 */
+const RE_WORD_CHAR = /[\p{L}\p{N}_]/u;
+
 /**
  * 段落などの中身（要素の子）を Markdown の1行（または改行を含む文字列）にする。
+ * 書式は、要素の入れ子のまま書くのではなく、文字ごとの書式から書き直す（mde の WriteMarkdownInlineItems と同じ考え方）：
+ *  - 書式の範囲の先頭・末尾の空白は、記号の外に出す（「**foo **」は読み直すと太字にならないため）。空白だけの書式は書かない
+ *  - 隣り合う同じ書式は1つにまとめる（「**a****b**」にしない）
+ *  - 範囲が重なった書式（太字の途中から外まで斜体を付けた等）は、長く続く方を外側にして、内側を分けて書く
+ *  - 閉じた記号の直後に別の「*」の記号を開く所は、斜体を「_」で書いて、記号の並びを読み違えないようにする（書ける時だけ）
+ *  - 「_斜体_」で書かれていた斜体（data-mark）は、書ける時は「_」のまま書く
+ * Shift+Enter 等の改行（<br>）は、前後の文字と同じ書式なら書式を途切れさせない。
  * @param {Element} a_el 段落・見出し・セル・リストの項目等の要素
+ * @param {string} [a_open] 外側ですでに付いている書式（FORMAT_KIND の名前を並べたもの。リンクの中の文字等）。
+ *   その書式の記号は書かない（書くと「**a **b** c**」のように、読み直した時に別の範囲が太字になる）
  * @returns {string} Markdown。Shift+Enter 等の改行（data-soft の <br>）は改行文字になる
  */
-export function serializeInline(a_el) {
-  let out = '';
-  // 子のノードを順に、文字はエスケープして、書式の要素は対応する記号で囲んで書き出す
+export function serializeInline(a_el, a_open = '') {
+  const items = [];
+  collectInlineItems(a_el, a_open, false, items);
+  if (!items.length) return '';
+  const outer = new Set(a_open);
+  // 改行（<br>）の書式は、前後の文字に共通の書式にする（前後が同じ書式なら、書式を途切れさせない）
+  for (let n = 0; n < items.length; n++) {
+    if ('br' !== items[n].type) continue;
+    let p = n - 1;
+    while (p >= 0 && 'br' === items[p].type) p--;
+    let q = n + 1;
+    while (q < items.length && 'br' === items[q].type) q++;
+    const before = p >= 0 ? items[p].styles : new Set();
+    const after = q < items.length ? items[q].styles : new Set();
+    items[n].styles = new Set([...before].filter((k) => after.has(k)));
+  }
+  for (const item of items) for (const k of outer) item.styles.delete(k);
+  trimFormatWhiteSpace(items);
+  return writeInlineItems(groupInlineItems(items));
+}
+
+/**
+ * 要素の子を、書式付きの項目の並びにする（serializeInline）。文字は文字のノードごと（先頭・末尾の空白は別）の項目、インラインコード・リンク・画像は
+ * それぞれ1つの項目（書き出した Markdown を持つ）、改行は改行の項目にする。
+ * @param {Element} a_el 要素
+ * @param {string} a_styles 外側の書式（FORMAT_KIND の名前を並べたもの）
+ * @param {boolean} a_underscore 外側の斜体が「_」で書かれていたか
+ * @param {object[]} a_out 項目を足す配列（{type:'text'|'atom'|'br', text, styles:Set, underscore}）
+ */
+function collectInlineItems(a_el, a_styles, a_underscore, a_out) {
   for (const node of a_el.childNodes) {
-    if (3 === node.nodeType) { out += escapeText(node.data); continue; }
+    if (3 === node.nodeType) {
+      // 先頭・末尾の空白は別の項目にする（書式の範囲の端の空白を、記号の外に出すため。trimFormatWhiteSpace）
+      const m = node.data.replace(/\u200b/g, '').match(/^(\s*)([\s\S]*?)(\s*)$/);
+      for (const part of [m[1], m[2], m[3]]) {
+        if (part) a_out.push({ type: 'text', text: part, styles: new Set(a_styles), underscore: a_underscore });
+      }
+      continue;
+    }
     if (1 !== node.nodeType) continue;
     const tag = node.tagName;
-    const inner = () => serializeInline(node);
+    const kind = FORMAT_KIND[tag];
+    if (kind) {
+      const underscore = a_styles.includes('i') ? a_underscore : 'i' === kind && '_' === node.dataset.mark;
+      collectInlineItems(node, a_styles.includes(kind) ? a_styles : a_styles + kind, underscore, a_out);
+      continue;
+    }
+    const atom = (a_text) => a_out.push({ type: 'atom', text: a_text, styles: new Set(a_styles), underscore: a_underscore });
     switch (tag) {
       case 'BR':
         // 最後の <br> は、空の行を表示するためにブラウザが置いたもの
         if (node === a_el.lastChild && !node.dataset.soft) break;
-        out += node.dataset.soft ? '\n' : '<br>';
+        a_out.push({ type: 'br', text: node.dataset.soft ? '\n' : '<br>', styles: new Set(), underscore: false });
         break;
-      case 'STRONG': case 'B': { const t = inner(); if (t) out += `**${t}**`; break; }
-      case 'EM': case 'I': { const t = inner(); if (t) out += `*${t}*`; break; }
-      case 'DEL': case 'S': case 'STRIKE': { const t = inner(); if (t) out += `~~${t}~~`; break; }
-      case 'MARK': { const t = inner(); if (t) out += `==${t}==`; break; }
-      case 'U': { const t = inner(); if (t) out += `<u>${t}</u>`; break; }
       case 'CODE': {
-        const code = node.textContent.replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
+        let code = node.textContent.replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
         if (!code) break;
+        // 隣り合うインラインコードは1つにまとめる（「`a``b`」と書くと、読み直した時に別の形になるため）
+        const last = a_out[a_out.length - 1];
+        if (last && 'atom' === last.type && undefined !== last.code && [...last.styles].sort().join('') === [...a_styles].sort().join('')) {
+          code = last.code + code;
+          a_out.pop();
+        }
         const longest = Math.max(0, ...(code.match(/`+/g) || []).map((r) => r.length));
         const fence = '`'.repeat(longest + 1);
         const pad = code.startsWith('`') || code.endsWith('`') ? ' ' : '';
-        out += `${fence}${pad}${code}${pad}${fence}`;
+        atom(`${fence}${pad}${code}${pad}${fence}`);
+        a_out[a_out.length - 1].code = code;
         break;
       }
       case 'A': {
         const href = node.getAttribute('href') || '';
         if (node.dataset.bare) {
-          // 文中にそのまま書かれていたメールアドレス（renderInline 参照）：書かれたままの文字を書き出す
-          out += node.textContent;
+          // 文中にそのまま書かれていたメールアドレス・URL（renderInline 参照）：書かれたままの文字を書き出す
+          atom(node.textContent);
         } else if (node.dataset.auto) {
           // <https://...> や <name@example.com> の形で書かれていたリンク
           const text = node.textContent;
-          out += `<${href.startsWith('mailto:') && !text.startsWith('mailto:') ? text : href}>`;
+          atom(`<${href.startsWith('mailto:') && !text.startsWith('mailto:') ? text : href}>`);
         } else {
-          out += `[${inner()}](${linkDestination(href)}${titlePart(node.getAttribute('title'))})`;
+          atom(`[${serializeInline(node, a_styles)}](${linkDestination(href)}${titlePart(node.getAttribute('title'))})`);
         }
         break;
       }
       case 'IMG':
         // HTML のタグで書かれていた画像は、書かれたままのタグで書き出す
-        if (node.dataset.html) out += node.dataset.html;
-        else out += `![${(node.getAttribute('alt') || '').replace(/[[\]]/g, '\\$&')}](${linkDestination(imageSource(node))}${titlePart(node.getAttribute('title'))})`;
+        if (node.dataset.html) atom(node.dataset.html);
+        else atom(`![${(node.getAttribute('alt') || '').replace(/[[\]]/g, '\\$&')}](${linkDestination(imageSource(node))}${titlePart(node.getAttribute('title'))})`);
         break;
       case 'INPUT':
         break;
       case 'UL': case 'OL': case 'P': case 'DIV': case 'PRE': case 'BLOCKQUOTE': case 'TABLE':
         break; // ブロック要素は serializeBlock 側で扱う
       default:
-        out += inner();
+        collectInlineItems(node, a_styles, a_underscore, a_out);
     }
   }
+}
+
+/**
+ * 項目が空白（記号の内側に置けないもの）か。
+ * @param {object} a_item 項目
+ * @returns {boolean}
+ */
+function isWhiteSpaceItem(a_item) {
+  return 'br' === a_item.type || ('text' === a_item.type && /^\s+$/.test(a_item.text));
+}
+
+/**
+ * 書式ごとに、続いている範囲の先頭・末尾の空白（と改行）から、その書式を外す（記号の内側に空白を置かない）。
+ * @param {object[]} a_items 項目
+ */
+function trimFormatWhiteSpace(a_items) {
+  for (const k of FORMAT_ORDER_LIST) {
+    let n = 0;
+    while (n < a_items.length) {
+      if (!a_items[n].styles.has(k)) { n++; continue; }
+      let end = n;
+      while (end < a_items.length && a_items[end].styles.has(k)) end++;
+      let first = n;
+      while (first < end && isWhiteSpaceItem(a_items[first])) a_items[first++].styles.delete(k);
+      let last = end - 1;
+      while (last >= first && isWhiteSpaceItem(a_items[last])) a_items[last--].styles.delete(k);
+      n = end;
+    }
+  }
+}
+
+/**
+ * 同じ書式の続く文字を1つの項目にまとめる。
+ * @param {object[]} a_items 項目
+ * @returns {object[]} まとめた項目
+ */
+function groupInlineItems(a_items) {
+  const out = [];
+  const key = (a_styles) => [...a_styles].sort().join('');
+  for (const item of a_items) {
+    const last = out[out.length - 1];
+    if ('text' === item.type && last && 'text' === last.type && key(last.styles) === key(item.styles)) {
+      last.text += item.text;
+    } else {
+      out.push({ ...item });
+    }
+  }
+  return out;
+}
+
+/**
+ * 記号の内側に来た空白を、記号の外へ出す（writeInlineItems）。書式の範囲の端の空白は trimFormatWhiteSpace で外して
+ * あるが、範囲が重なった書式を分けて書く所（閉じてすぐ開き直す所）では、開き直した記号の直後に空白が来ることがある。
+ * 記号の並び（閉じ側→開き側の順）の前の文字の末尾の空白と、後ろの文字の先頭の空白を、閉じ側と開き側の間に移す。
+ * @param {object[]} a_tokens 記号と項目の並び（書き換える）
+ */
+function moveWhiteSpaceOutOfMarkers(a_tokens) {
+  for (let t = 0; t < a_tokens.length;) {
+    if ('item' === a_tokens[t].type) { t++; continue; }
+    let end = t;
+    while (end < a_tokens.length && 'item' !== a_tokens[end].type) end++;
+    let split = t;
+    while (split < end && 'close' === a_tokens[split].type) split++;
+    // 閉じ側の前の空白（改行の項目・文字の末尾の空白）と、開き側の後ろの空白を集める（空白だけの項目は、続けてその先も見る）
+    const before = [];
+    if (split > t) {
+      while (t > 0) {
+        const prev = a_tokens[t - 1].item;
+        if ('br' === prev.type || ('text' === prev.type && /^\s+$/.test(prev.text))) {
+          before.unshift(prev);
+          a_tokens.splice(t - 1, 1);
+          t--; end--; split--;
+          continue;
+        }
+        const m = 'text' === prev.type ? prev.text.match(/\s+$/) : null;
+        if (m) {
+          before.unshift({ type: 'text', text: m[0], styles: new Set() });
+          prev.text = prev.text.slice(0, -m[0].length);
+        }
+        break;
+      }
+    }
+    const after = [];
+    if (split < end) {
+      while (end < a_tokens.length && 'item' === a_tokens[end].type) {
+        const next = a_tokens[end].item;
+        if ('br' === next.type || ('text' === next.type && /^\s+$/.test(next.text))) {
+          after.push(next);
+          a_tokens.splice(end, 1);
+          continue;
+        }
+        const m = 'text' === next.type ? next.text.match(/^\s+/) : null;
+        if (m) {
+          after.push({ type: 'text', text: m[0], styles: new Set() });
+          next.text = next.text.slice(m[0].length);
+        }
+        break;
+      }
+    }
+    const moved = [...before, ...after];
+    if (moved.length) {
+      a_tokens.splice(split, 0, ...moved.map((a_item) => ({ type: 'item', item: a_item })));
+      end += moved.length;
+    }
+    t = end;
+  }
+}
+
+/**
+ * 書式付きの項目の並びを Markdown にする（serializeInline）。
+ * @param {object[]} a_items 項目（groupInlineItems でまとめたもの）
+ * @returns {string}
+ */
+function writeInlineItems(a_items) {
+  // 書式ごとに、各項目からその書式が続く長さ（外側にする書式を決めるのに使う）
+  const remain = {};
+  for (const k of FORMAT_ORDER_LIST) {
+    remain[k] = new Array(a_items.length + 1).fill(0);
+    for (let n = a_items.length - 1; n >= 0; n--) remain[k][n] = a_items[n].styles.has(k) ? remain[k][n + 1] + 1 : 0;
+  }
+  // 1回目：記号を開く・閉じる位置を決める（斜体の記号は後で決める）
+  const tokens = [];
+  const stack = [];
+  const runs = [];
+  const closeTo = (a_depth) => {
+    while (stack.length > a_depth) {
+      const run = stack.pop();
+      tokens.push({ type: 'close', run });
+    }
+  };
+  for (let n = 0; n < a_items.length; n++) {
+    const item = a_items[n];
+    let keep = 0;
+    while (keep < stack.length && item.styles.has(stack[keep].kind)) keep++;
+    closeTo(keep);
+    const opening = [...item.styles].filter((k) => !stack.some((r) => r.kind === k));
+    opening.sort((a, b) => remain[b][n] - remain[a][n] || FORMAT_ORDER_LIST.indexOf(a) - FORMAT_ORDER_LIST.indexOf(b));
+    for (const kind of opening) {
+      const run = { kind, underscore: 'i' === kind && item.underscore, contested: false, open: -1, close: -1, marker: '*' };
+      runs.push(run);
+      stack.push(run);
+      tokens.push({ type: 'open', run });
+    }
+    tokens.push({ type: 'item', item });
+  }
+  closeTo(0);
+  moveWhiteSpaceOutOfMarkers(tokens);
+  for (let t = 0; t < tokens.length; t++) {
+    if ('open' === tokens[t].type) tokens[t].run.open = t;
+    if ('close' === tokens[t].type) tokens[t].run.close = t;
+  }
+  // 閉じた「*」の記号の直後に「*」の記号を開く所（「**a*b****c*」のような並び）の斜体は、「_」で書く候補にする
+  // （「*」が続くと、どこまでが閉じ側か読み違えるため。CommonMark でも「**a*b***_c_」なら正しく読める）
+  const isStar = (a_token) => 'i' === a_token.run.kind || 'b' === a_token.run.kind;
+  for (let t = 0; t < tokens.length;) {
+    if ('item' === tokens[t].type) { t++; continue; }
+    let end = t;
+    while (end < tokens.length && 'item' !== tokens[end].type) end++;
+    const cluster = tokens.slice(t, end);
+    if (cluster.some((x) => 'close' === x.type && isStar(x)) && cluster.some((x) => 'open' === x.type && isStar(x))) {
+      for (const x of cluster) if ('i' === x.run.kind) x.run.contested = true;
+    }
+    t = end;
+  }
+  // 斜体の記号を決める。「_」は、前後が単語の文字でない時だけ使える（単語の途中の「_」は斜体の記号にならない）。
+  // 前後の文字は、記号を挟まない隣の文字（a_adjacent。記号を挟む時は記号＝句読点）か、記号を除いた隣の文字
+  const charBefore = (a_t, a_adjacent) => {
+    for (let t = a_t - 1; t >= 0; t--) {
+      if ('item' === tokens[t].type) return tokens[t].item.text.slice(-1);
+      if (a_adjacent) return '*';
+    }
+    return '';
+  };
+  const charAfter = (a_t, a_adjacent) => {
+    for (let t = a_t + 1; t < tokens.length; t++) {
+      if ('item' === tokens[t].type) return tokens[t].item.text[0];
+      if (a_adjacent) return '*';
+    }
+    return '';
+  };
+  const canUnderscore = (a_run, a_adjacent) =>
+    !RE_WORD_CHAR.test(charBefore(a_run.open, a_adjacent)) && !RE_WORD_CHAR.test(charAfter(a_run.close, a_adjacent));
+  for (const run of runs) {
+    if ('i' !== run.kind) continue;
+    run.marker = (run.underscore && canUnderscore(run, false)) || (run.contested && canUnderscore(run, true)) ? '_' : '*';
+  }
+  // 2回目：書き出す
+  let out = '';
+  let text = '';
+  const flush = () => {
+    out += escapeText(text);
+    text = '';
+  };
+  for (const token of tokens) {
+    if ('item' === token.type) {
+      if ('text' === token.item.type) {
+        text += token.item.text;
+      } else {
+        flush();
+        out += token.item.text;
+      }
+      continue;
+    }
+    flush();
+    const run = token.run;
+    const markers = 'i' === run.kind ? [run.marker, run.marker] : FORMAT_MARKERS[run.kind];
+    out += 'open' === token.type ? markers[0] : markers[1];
+  }
+  flush();
   return out;
 }
 
@@ -901,6 +1466,10 @@ function serializeList(a_el, a_opts) {
   const delim = ordered ? ((a_el.dataset.marker || '.').slice(-1) === ')' ? ')' : '.') : '';
   const bullet = !ordered ? (a_el.dataset.marker || a_opts.bullet || '-') : '';
   const lines = [];
+  // 項目の間に空行を入れたリスト（data-loose）。編集で増やした項目（data-blank の無い項目）の前にも、空行を1つ入れる
+  const loose = '1' === a_el.dataset.loose;
+  // 直前の項目が表で終わっていたか（次の項目の前に空行を入れる。表の直後の行は、表の続きの行と見なされることがあるため）
+  let previousEndedWithTable = false;
   for (const li of a_el.children) {
     if ('LI' !== li.tagName) continue;
     // 項目の記号（番号付きリストは番号を振り直す）と、2行目以降の字下げ
@@ -913,24 +1482,79 @@ function serializeList(a_el, a_opts) {
     let inline = document.createElement('span');
     const flush = () => {
       const t = serializeInline(inline).replace(/\n+$/, '');
-      if ('' !== t || 0 === blocks.length) blocks.push(t);
+      if ('' !== t || 0 === blocks.length) blocks.push({ text: t, el: null });
       inline = document.createElement('span');
     };
     for (const child of [...li.childNodes]) {
       if (1 === child.nodeType && /^(UL|OL|P|PRE|BLOCKQUOTE|TABLE|DIV|HR|H[1-6])$/.test(child.tagName)) {
         flush();
-        blocks.push(serializeBlock(child, a_opts));
+        blocks.push({ text: serializeBlock(child, a_opts), el: child });
       } else {
         inline.appendChild(child.cloneNode(true));
       }
     }
     flush();
-    const body = blocks.filter((b, k) => 0 === k || '' !== b).join('\n');
+    // 項目の中のブロックをつなぐ。表の前後は空行を挟む（表の前に空行が無いと、表が前の行の続きの文字になり、表の後ろに
+    // 空行が無いと、後ろの行が表の続きの行と見なされることがあるため）。項目の文字との間に空行があった入れ子のリスト
+    // （data-blank-before）は、同じ数（2つまで）の空行を挟む
+    const kept = blocks.filter((b, k) => 0 === k || '' !== b.text);
+    let body = kept[0].text;
+    for (let k = 1; k < kept.length; k++) {
+      const prevTag = kept[k - 1].el ? kept[k - 1].el.tagName : '';
+      const tag = kept[k].el ? kept[k].el.tagName : '';
+      let blankLines = 0;
+      if ('TABLE' === prevTag || 'TABLE' === tag) blankLines = 1;
+      else if (('UL' === tag || 'OL' === tag) && kept[k].el.dataset.blankBefore) {
+        blankLines = Math.min(2, parseInt(kept[k].el.dataset.blankBefore, 10) || 0);
+      }
+      body += '\n'.repeat(blankLines + 1) + kept[k].text;
+    }
     const [firstLine, ...restLines] = body.split('\n');
+    // 上を空けて表示している項目（data-gap。parseList）は、空の行1つを空行2つとして、区切りの空行1つに足して書き出す
+    const gapLines = parseInt(li.dataset.gap || '0', 10);
+    if (gapLines > 0 && lines.length > 0) {
+      for (let g = 0; g < gapLines * 2 + 1; g++) lines.push('');
+    } else if (lines.length > 0) {
+      // 読み込んだ時に項目の前にあった空行（2つまで。3つ以上は空の行として上で書き出す）を、そのまま書き出す
+      let blankLines = undefined !== li.dataset.blank ? Math.min(2, parseInt(li.dataset.blank, 10) || 0) : (loose ? 1 : 0);
+      if (previousEndedWithTable) blankLines = Math.max(blankLines, 1);
+      for (let b = 0; b < blankLines; b++) lines.push('');
+    }
+    previousEndedWithTable = endsWithTable(li);
     lines.push(`${marker} ${task}${firstLine}`.trimEnd());
     for (const l of restLines) lines.push(l ? pad + l : '');
   }
   return lines.join('\n');
+}
+
+/**
+ * 要素が表で終わっているか（最後の子要素が表か、最後の項目が表で終わっている入れ子のリスト）。
+ * @param {Element} a_el リストの項目等
+ * @returns {boolean}
+ */
+export function endsWithTable(a_el) {
+  let last = a_el.lastElementChild;
+  // 項目の最後の空の改行（<br>）は除く
+  while (last && 'BR' === last.tagName && !last.nextSibling?.textContent?.trim()) last = last.previousElementSibling;
+  if (!last) return false;
+  if ('TABLE' === last.tagName) return !hasTextAfter(last);
+  if ('UL' === last.tagName || 'OL' === last.tagName) {
+    const item = last.lastElementChild;
+    return !!item && endsWithTable(item);
+  }
+  return false;
+}
+
+/**
+ * 要素の後ろに（同じ親の中に）文字があるか。
+ * @param {Element} a_el 要素
+ * @returns {boolean}
+ */
+function hasTextAfter(a_el) {
+  for (let n = a_el.nextSibling; n; n = n.nextSibling) {
+    if (3 === n.nodeType ? '' !== n.textContent.replace(/\u200b/g, '').trim() : 'BR' !== n.tagName) return true;
+  }
+  return false;
 }
 
 /**

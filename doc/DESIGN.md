@@ -15,12 +15,16 @@ mde の画面を HTML で作り直したアプリケーションです。この�
     ファイルを開く・保存する、画像の保存など、OS とのやり取りを担当します（ari 版と同じもの）。
     64bit（x64）専用です（`RuntimeIdentifier` を `win-x64` にしているので、WebView2Loader.dll は x64 用だけが
     実行フォルダの直下にコピーされます）。
+  - `Loc.cs`：C# 側のダイアログ・メッセージの文字の、日本語と英語の切り替え（メニュー「表示」→「言語」。mde と同じもの。
+    画面側の文字は `web\js\i18n.js`）
+  - `TaskbarJumpList.cs`：タスクバーのアイコンの右クリックの一覧（ジャンプリスト）の「最近使ったもの」「最近使ったフォルダ」と、
+    アプリの ID（mde と同じ考え方）
   - `dialog\AboutWindow.xaml`：バージョン情報のウィンドウ（mde から移植）
   - `dialog\FindReplaceWindow.xaml`：検索と置換のウィンドウ（mde から移植。検索・置換の処理は `web\js\find.js`）
   - `dialog\DialogStyles.xaml`：ダイアログの部品（ボタン・入力欄・チェックボックス等）の Windows 11 風の見た目（メッセージボックスとそろえる。検索と置換・リンク・表を挿入・PDF の余白で使う）
   - `dialog\PdfMarginDialog.xaml`：PDF の余白の設定（mde から移植）
   - `dialog\TableSizeDialog.xaml`：右クリックの「表を挿入…」の行数・列数の指定（mde から移植）
-  - `dialog\LinkInputDialog.xaml`：右クリックの「リンクにする…」の URL の入力（mde から移植）
+  - `dialog\LinkInputDialog.xaml`：右クリックの「リンクにする…」「リンク」→「リンクを編集…」の URL の入力（mde から移植）
   - `app.manifest`：アプリのマニフェスト（コモンコントロール 6 を使う設定。メッセージボックスを今の Windows の見た目で表示する）
   - `WebMenu.xaml`：メニューバーのメニュー（WPF のメニューで開く。Program.cs の ShowWebMenu）の見た目。
     右クリックのメニュー（HTML）とそろえてある
@@ -33,6 +37,9 @@ mde の画面を HTML で作り直したアプリケーションです。この�
   - `js\folder.js`：フォルダビュー
   - `js\find.js`：検索と置換
   - `js\clipboard.js`：Excel 等の他のアプリとのコピー・貼り付け（書式付きの HTML → Markdown の変換を含む）
+  - `js\i18n.js`：画面の文字の、日本語と英語の切り替え（日本語の文字をキーにした英語の辞書）
+  - `markdown.js`・`editor.js`・`clipboard.js`・`find.js`・`i18n.js` は、mdevc（VS Code 版。`C:\src\mde-tools\mdevc\web\js`）と
+    同じもの（ホストとのやり取りは `main.js` だけにある）。片方を直した時は、もう片方にも入れる
 - `msi\`：インストーラー（WiX Toolset 4）のプロジェクト（mde の msi を元にしたもの）
   - `Package.wxs`：製品名・バージョン・アップグレードコード・アイコン等
   - `Directory.wxs`：インストール先のフォルダ構成（`web\js` を含む）

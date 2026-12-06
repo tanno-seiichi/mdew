@@ -3,7 +3,8 @@
 <Window x:Class="mdew.dialog.TableSizeDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="表を挿入"
+        xmlns:local="clr-namespace:mdew"
+        Title="表を挿入" local:Loc.En="Insert Table"
         Width="300"
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
@@ -25,18 +26,18 @@
         </ResourceDictionary>
     </Window.Resources>
     <StackPanel Margin="22">
-        <TextBlock Text="表のサイズを指定してください" Margin="0,0,0,16"
+        <TextBlock Text="表のサイズを指定してください" local:Loc.En="Specify the size of the table" Margin="0,0,0,16"
                    Foreground="{DynamicResource DlgText}" FontWeight="Bold"/>
 
-        <TextBlock Text="行数（見出し行を含む）" Style="{StaticResource Caption}"/>
+        <TextBlock Text="行数（見出し行を含む）" local:Loc.En="Rows (including the header row)" Style="{StaticResource Caption}"/>
         <TextBox x:Name="m_rowsBox" Text="3" Margin="0,0,0,14" Padding="6,4"/>
 
-        <TextBlock Text="列数" Style="{StaticResource Caption}"/>
+        <TextBlock Text="列数" local:Loc.En="Columns" Style="{StaticResource Caption}"/>
         <TextBox x:Name="m_colsBox" Text="3" Margin="0,0,0,22" Padding="6,4"/>
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Content="キャンセル" MinWidth="84" Margin="0,0,8,0" IsCancel="True"/>
-            <Button Content="挿入" MinWidth="84" IsDefault="True" Click="OkClick"/>
+            <Button Content="キャンセル" local:Loc.En="Cancel" MinWidth="84" Margin="0,0,8,0" IsCancel="True"/>
+            <Button Content="挿入" local:Loc.En="Insert" MinWidth="84" IsDefault="True" Click="OkClick"/>
         </StackPanel>
     </StackPanel>
 </Window>

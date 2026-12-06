@@ -11,12 +11,13 @@
 //                {cmd:'openRecent', path, newWindow} / {cmd:'clearRecent'} / {cmd:'openRecentFolder', path, relPath, newWindow} /
 //                {cmd:'clearRecentFolders'} / {cmd:'close'} / {cmd:'openReadme'} /
 //                {cmd:'copyHtml', html, text} / {cmd:'importImages', id, srcs} /
-//                {cmd:'tableSizeDialog'} / {cmd:'linkDialog'} /
+//                {cmd:'tableSizeDialog'} / {cmd:'linkDialog', value?, edit?} / {cmd:'setLanguage', lang} /
 //                {cmd:'showMenu', name, x, y, items, buttons, keyboard, textColor} /
 //                {cmd:'confirmClose', files:[{path, markdown, images, current}]} / {cmd:'setTheme', mode}
 //   host → web : {cmd:'load', path, name, docBase, markdown} /
 //                {cmd:'saved', path, name, docBase, markdown, replacements} /
-//                {cmd:'imagePasted', id, url, alt} / {cmd:'error', message} / {cmd:'focus'} / {cmd:'init', debug, tempDir} /
+//                {cmd:'imagePasted', id, url, alt} / {cmd:'error', message} / {cmd:'focus'} / {cmd:'init', debug, tempDir, language} /
+//                {cmd:'language', lang} /
 //                {cmd:'folderOpened', root, name} / {cmd:'dirList', path, dirs, files} /
 //                {cmd:'folderFiles', reqId, files:[{path, text}]} / {cmd:'savedAll', saved, failed:[{path, message}]} /
 //                {cmd:'findCommand', action, query, replacement, folder, matchCase, regex, index} /
@@ -25,10 +26,11 @@
 //                {cmd:'menuSelected', id} / {cmd:'menuClosed', name} / {cmd:'menuSwitch', name, keyboard} /
 //                {cmd:'confirmClose'} / {cmd:'theme', mode, dark, bg, fg, border, menuBg, menuFg, menuBorder, menuHover, menuHoverFg, menuSep}
 import { Editor, showMenu, closeMenu } from './editor.js';
-import { setJoinSoftBreaks, parseBlocks, renderBlock, imageSource } from './markdown.js';
+import { setJoinSoftBreaks, parseBlocks, renderBlock, imageSource, linkTarget } from './markdown.js';
 import { FolderView, pathKey } from './folder.js';
 import { FindEngine } from './find.js';
 import { setHostClipboardWriter } from './clipboard.js';
+import { t, setLanguage, onLanguageChange } from './i18n.js';
 
 /** main.js の実行が始まった時間（読み込み開始からの ms。import した js のファイルの実行が終わった後）。起動時間の記録用。 */
 const MAIN_START = performance.now();
@@ -46,7 +48,7 @@ const $ = (a_id) => document.getElementById(a_id);
 /** 画面全体の状態。 */
 const state = {
   path: null, // 開いているファイルのパス（新規は null）
-  name: '無題', // タイトルバー等に表示するファイル名
+  name: t('無題'), // タイトルバー等に表示するファイル名
   dirty: false, // 保存していない変更があるか
   pendingSave: null, // 保存要求中の内容（保存完了時に元テキストとして取り込み直す）
   nextImageId: 1, // 貼り付けた画像の番号（ホストからの imagePasted と対応させる）
@@ -69,6 +71,8 @@ function send(a_msg) {
 let tableAnchor = null;
 /** 右クリックの「リンクにする…」で、リンクにする選択範囲（ホストの linkUrl を待つ間だけ）。 */
 let linkRange = null;
+/** 右クリックの「リンクを編集…」で、リンク先を変えるリンク（ホストの linkUrl を待つ間だけ）。 */
+let linkEditTarget = null;
 const editor = new Editor($('doc'), {
   onChange: () => {
     setDirty(true);
@@ -78,7 +82,7 @@ const editor = new Editor($('doc'), {
   onOpenLink: (a_href) => openLink(a_href),
   onError: (a_message) => alert(a_message),
   onHoverLink: (a_href) => {
-    $('status-link').textContent = a_href ? `クリックで開く：${a_href}` : '';
+    $('status-link').textContent = a_href ? t('クリックで開く：{0}', a_href) : '';
   },
   onOpenImage: (a_src) => {
     if (a_src) send({ cmd: 'openImage', src: a_src });
@@ -99,12 +103,26 @@ const editor = new Editor($('doc'), {
   // 結果（linkUrl）が届くまで覚えておく。ブラウザ単体で開いた時（動作確認用）は prompt で聞く
   onMakeLink: (a_range) => {
     if (!host) {
-      const url = (prompt('リンク先のURLを入力してください') || '').trim();
+      const url = (prompt(t('リンク先のURLを入力してください')) || '').trim();
       if (url) editor.makeLink(a_range, url);
       return;
     }
     linkRange = a_range;
+    linkEditTarget = null;
     send({ cmd: 'linkDialog' });
+  },
+  // 右クリックの「リンクを編集…」：今のリンク先を入れたダイアログをホスト側で出す。編集するリンクは、結果（linkUrl）が
+  // 届くまで覚えておく。ブラウザ単体で開いた時（動作確認用）は prompt で聞く
+  onEditLink: (a_link) => {
+    const current = linkTarget(a_link);
+    if (!host) {
+      const url = (prompt(t('リンク先のURLを入力してください'), current) || '').trim();
+      if (url) editor.editLink(a_link, url);
+      return;
+    }
+    linkRange = null;
+    linkEditTarget = a_link;
+    send({ cmd: 'linkDialog', value: current, edit: true });
   },
   // 右クリックの「ページトップに戻る」
   onPageTop: () => scrollToPageTop(),
@@ -208,7 +226,7 @@ function setDocumentBase(a_docBase) {
 function setDirty(a_value) {
   if (state.dirty === a_value) return;
   state.dirty = a_value;
-  $('status-dirty').textContent = a_value ? '● 未保存' : '';
+  $('status-dirty').textContent = a_value ? t('● 未保存') : '';
   updateTitle();
   syncDirtyToHost();
   folderView.refresh();
@@ -338,7 +356,7 @@ function renderOutline(a_entries) {
   // 開いている祖先の見出し（レベルと折りたたんでいるか）。折りたたんだ見出しの下の見出しは表示しない
   const ancestors = [];
   a_entries.forEach((entry, i) => {
-    const name = entry.text || '(無題)';
+    const name = entry.text || t('(無題)');
     const base = `${entry.level}\t${name}`;
     const n = (counts.get(base) || 0) + 1;
     counts.set(base, n);
@@ -354,7 +372,7 @@ function renderOutline(a_entries) {
     toggle.className = 'toggle';
     if (hasChildren) {
       toggle.textContent = collapsed ? '▸' : '▾';
-      toggle.title = collapsed ? '広げる' : '折りたたむ';
+      toggle.title = collapsed ? t('広げる') : t('折りたたむ');
       toggle.addEventListener('click', (e) => {
         e.stopPropagation();
         if (collapsed) collapsedOutline.delete(key);
@@ -389,11 +407,11 @@ function openLink(a_href) {
   }
   const path = a_href.split('#')[0];
   if (!/^[a-z][a-z0-9+.-]*:/i.test(a_href) && /\.(md|markdown)$/i.test(path)) {
-    if (mustConfirmDiscard() && !confirm('保存されていない変更があります。破棄してリンク先のファイルを開きますか？')) return;
+    if (mustConfirmDiscard() && !confirm(t('保存されていない変更があります。破棄してリンク先のファイルを開きますか？'))) return;
     send({ cmd: 'openRelative', path: decodeURIComponentSafe(path) });
     return;
   }
-  alert(`このリンクは開けません。\n${a_href}`);
+  alert(t('このリンクは開けません。\n{0}', a_href));
 }
 
 /**
@@ -427,7 +445,7 @@ function slugify(a_text) {
 function jumpToHeading(a_fragment) {
   const h = findHeading(editor.headings(), a_fragment);
   if (!h) {
-    alert(`リンク先の見出しが見つかりません。\n#${a_fragment}`);
+    alert(t('リンク先の見出しが見つかりません。\n#{0}', a_fragment));
     return;
   }
   h.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -595,7 +613,7 @@ let openWaiter = null;
  */
 function openFile(a_path) {
   if (state.path && pathKey(a_path) === pathKey(state.path)) return Promise.resolve(true);
-  if (mustConfirmDiscard() && !confirm('保存されていない変更があります。破棄して別のファイルを開きますか？')) {
+  if (mustConfirmDiscard() && !confirm(t('保存されていない変更があります。破棄して別のファイルを開きますか？'))) {
     return Promise.resolve(false);
   }
   if (!host) return Promise.resolve(false);
@@ -614,7 +632,7 @@ function openFile(a_path) {
 function openRecent(a_path) {
   if (state.path && pathKey(a_path) === pathKey(state.path)) return;
   if (opensInNewWindow()) { send({ cmd: 'openRecent', path: a_path, newWindow: true }); return; }
-  if (mustConfirmDiscard() && !confirm('保存されていない変更があります。破棄して別のファイルを開きますか？')) return;
+  if (mustConfirmDiscard() && !confirm(t('保存されていない変更があります。破棄して別のファイルを開きますか？'))) return;
   send({ cmd: 'openRecent', path: a_path });
 }
 
@@ -627,7 +645,7 @@ function openRecentFolder(a_path) {
   // このウィンドウで既に開いているフォルダなら、何もしない（同じフォルダを2つのウィンドウで開かないように）
   if (folderView.isOpen && pathKey(a_path) === pathKey(folderView.rootPath)) return;
   if (opensInNewWindow()) { send({ cmd: 'openRecentFolder', path: a_path, newWindow: true }); return; }
-  if (hasUnsaved() && !confirm('保存されていない変更があります。破棄して別のフォルダを開きますか？')) return;
+  if (hasUnsaved() && !confirm(t('保存されていない変更があります。破棄して別のフォルダを開きますか？'))) return;
   send({ cmd: 'openRecentFolder', path: a_path, relPath: folderView.relativePath(state.path) });
 }
 
@@ -638,7 +656,7 @@ function openRecentFolder(a_path) {
  */
 function doOpenFolder(a_fromMenu = false) {
   if (a_fromMenu && opensInNewWindow()) { send({ cmd: 'openFolder', newWindow: true }); return; }
-  if (hasUnsaved() && !confirm('保存されていない変更があります。破棄して別のフォルダを開きますか？')) return;
+  if (hasUnsaved() && !confirm(t('保存されていない変更があります。破棄して別のフォルダを開きますか？'))) return;
   send({ cmd: 'openFolder', relPath: folderView.relativePath(state.path) });
 }
 
@@ -701,7 +719,7 @@ function doSaveAll() {
   for (const p of pendingEdits.values()) files.push({ path: p.path, markdown: p.markdown, images: p.images || [] });
   // 保存するものが無ければ何もしない（mde と同じ。新規の文書は対象外。「保存」で保存する）
   if (!files.length) return;
-  if (!confirm('編集中のすべてのファイルを保存します。よろしいですか？')) {
+  if (!confirm(t('編集中のすべてのファイルを保存します。よろしいですか？'))) {
     state.pendingSave = null;
     return;
   }
@@ -895,19 +913,20 @@ sourceArea.addEventListener('input', () => {
 });
 sourceArea.addEventListener('scroll', () => { sourceBackdrop.scrollTop = sourceArea.scrollTop; });
 
-// ソースモードの右クリック：切り取り・コピー・貼り付け・すべて選択と、「Markdownモードに切り替え」（mde と同じ）
+// ソースモードの右クリック：「ページトップに戻る」（一番上）、切り取り・コピー・貼り付け・すべて選択と、「Markdownモードに切り替え」（mde と同じ）
 sourceArea.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   const hasSelection = sourceArea.selectionStart !== sourceArea.selectionEnd;
   showMenu(e.clientX, e.clientY, [
-    { label: '切り取り', key: 'Ctrl+X', disabled: !hasSelection, run: () => document.execCommand('cut') },
-    { label: 'コピー', key: 'Ctrl+C', disabled: !hasSelection, run: () => document.execCommand('copy') },
-    { label: '貼り付け', key: 'Ctrl+V', run: () => pasteIntoSource() },
+    { label: t('ページトップに戻る'), run: () => scrollToPageTop() },
     null,
-    { label: 'すべて選択', key: 'Ctrl+A', run: () => sourceArea.select() },
+    { label: t('切り取り'), key: 'Ctrl+X', disabled: !hasSelection, run: () => document.execCommand('cut') },
+    { label: t('コピー'), key: 'Ctrl+C', disabled: !hasSelection, run: () => document.execCommand('copy') },
+    { label: t('貼り付け'), key: 'Ctrl+V', run: () => pasteIntoSource() },
     null,
-    { label: 'ページトップに戻る', run: () => scrollToPageTop() },
-    { label: 'Markdownモードに切り替え', run: () => setSourceMode(false) },
+    { label: t('すべて選択'), key: 'Ctrl+A', run: () => sourceArea.select() },
+    null,
+    { label: t('Markdownモードに切り替え'), run: () => setSourceMode(false) },
   ], (a_item) => a_item.run());
 });
 
@@ -934,7 +953,7 @@ async function pasteIntoSource() {
   try {
     text = await navigator.clipboard.readText();
   } catch {
-    alert('クリップボードを読み取れませんでした。Ctrl+V で貼り付けてください。');
+    alert(t('クリップボードを読み取れませんでした。Ctrl+V で貼り付けてください。'));
     return;
   }
   sourceArea.focus();
@@ -1129,7 +1148,7 @@ function opensInNewWindow() {
  * 開く。このウィンドウで開く時は、未保存の変更があれば先に確認する）。 */
 function doOpen() {
   if (opensInNewWindow()) { send({ cmd: 'open', newWindow: true }); return; }
-  if (mustConfirmDiscard() && !confirm('保存されていない変更があります。破棄して別のファイルを開きますか？')) return;
+  if (mustConfirmDiscard() && !confirm(t('保存されていない変更があります。破棄して別のファイルを開きますか？'))) return;
   send({ cmd: 'open' });
 }
 /**
@@ -1221,6 +1240,9 @@ const commands = {
   themeSystem: () => send({ cmd: 'setTheme', mode: 'system' }),
   themeLight: () => send({ cmd: 'setTheme', mode: 'light' }),
   themeDark: () => send({ cmd: 'setTheme', mode: 'dark' }),
+  // 言語は、ホストが保存して、すべてのウィンドウに知らせる（language）。ブラウザ単体（動作確認用）では、この画面だけ切り替える
+  languageJa: () => (host ? send({ cmd: 'setLanguage', lang: 'ja' }) : applyLanguage('ja')),
+  languageEn: () => (host ? send({ cmd: 'setLanguage', lang: 'en' }) : applyLanguage('en')),
   textColorSharp: () => setTextColor('sharp'),
   textColorSoft: () => setTextColor('soft'),
   toggleSource: () => setSourceMode(!state.sourceMode),
@@ -1267,9 +1289,9 @@ function isPaneVisible(a_class) {
  * body のクラス（no-folderpane・no-outline・source-mode）が変わるたびに呼ばれる（下の MutationObserver）。
  */
 function updatePaneButtons() {
-  $('status-folder').textContent = isPaneVisible('no-folderpane') ? 'フォルダを隠す' : 'フォルダを表示';
-  $('status-outline').textContent = isPaneVisible('no-outline') ? 'アウトラインを隠す' : 'アウトラインを表示';
-  $('status-source').textContent = document.body.classList.contains('source-mode') ? 'Markdownを表示' : 'ソースを表示';
+  $('status-folder').textContent = isPaneVisible('no-folderpane') ? t('フォルダを隠す') : t('フォルダを表示');
+  $('status-outline').textContent = isPaneVisible('no-outline') ? t('アウトラインを隠す') : t('アウトラインを表示');
+  $('status-source').textContent = document.body.classList.contains('source-mode') ? t('Markdownを表示') : t('ソースを表示');
 }
 for (const [id, cmd] of [['status-folder', 'toggleFolder'], ['status-outline', 'toggleOutline'], ['status-source', 'toggleSource']]) {
   // mousedown で既定の動作を止めて、編集中のカーソル位置を保つ
@@ -1599,35 +1621,35 @@ const MENUS = {
     button: $('menu-file'),
     key: 'f',
     items: () => [
-      { label: '新規', key: 'Ctrl+N', cmd: 'new' },
-      { label: '開く', key: 'Ctrl+O', cmd: 'open' },
-      { label: 'フォルダを開く...', cmd: 'openFolder' },
+      { label: t('新規'), key: 'Ctrl+N', cmd: 'new' },
+      { label: t('開く'), key: 'Ctrl+O', cmd: 'open' },
+      { label: t('フォルダを開く...'), cmd: 'openFolder' },
         null,
       // 最近使ったファイル（mde と同じくサブメニュー。パスはフルパスで表示する）
       {
-        label: '最近使ったファイル',
+        label: t('最近使ったファイル'),
         submenu: state.recentFiles.length
           ? [...state.recentFiles.map((p) => ({ label: p, title: p, path: true, run: () => openRecent(p) })), null,
-            { label: '履歴をクリア', cmd: 'clearRecent' }]
-          : [{ label: '（履歴なし）', disabled: true }],
+            { label: t('履歴をクリア'), cmd: 'clearRecent' }]
+          : [{ label: t('（履歴なし）'), disabled: true }],
       },
       // 最近使ったフォルダ（「フォルダを開く...」で開いたフォルダ。パスはフルパスで表示する）
       {
-        label: '最近使ったフォルダ',
+        label: t('最近使ったフォルダ'),
         submenu: state.recentFolders.length
           ? [...state.recentFolders.map((p) => ({ label: p, title: p, path: true, run: () => openRecentFolder(p) })), null,
-            { label: '履歴をクリア', cmd: 'clearRecentFolders' }]
-          : [{ label: '（履歴なし）', disabled: true }],
+            { label: t('履歴をクリア'), cmd: 'clearRecentFolders' }]
+          : [{ label: t('（履歴なし）'), disabled: true }],
       },
       null,
-      { label: '保存', key: 'Ctrl+S', cmd: 'save' },
-      { label: '名前を付けて保存', key: 'Ctrl+Shift+S', cmd: 'saveAs' },
-      { label: 'すべて保存', cmd: 'saveAll' },
+      { label: t('保存'), key: 'Ctrl+S', cmd: 'save' },
+      { label: t('名前を付けて保存'), key: 'Ctrl+Shift+S', cmd: 'saveAs' },
+      { label: t('すべて保存'), cmd: 'saveAll' },
       null,
-      { label: 'PDFに書き出し…', key: 'Ctrl+P', cmd: 'exportPdf' },
-      { label: 'PDFの余白を設定…', cmd: 'pdfMargin' },
+      { label: t('PDFに書き出し…'), key: 'Ctrl+P', cmd: 'exportPdf' },
+      { label: t('PDFの余白を設定…'), cmd: 'pdfMargin' },
       null,
-      { label: '閉じる', key: 'Ctrl+W', cmd: 'close' },
+      { label: t('閉じる'), key: 'Ctrl+W', cmd: 'close' },
     ],
   },
   view: {
@@ -1636,51 +1658,57 @@ const MENUS = {
     items: () => [
       // フォルダビューは「フォルダを開く...」で開いた時だけ表示できる
       {
-        label: 'フォルダを表示',
+        label: t('フォルダを表示'),
         checked: folderView.isOpen && isPaneVisible('no-folderpane'),
         disabled: !folderView.isOpen,
         cmd: 'toggleFolder',
       },
-      { label: 'アウトラインを表示', checked: isPaneVisible('no-outline'), cmd: 'toggleOutline' },
-      { label: 'ステータスバーを表示', checked: isPaneVisible('no-statusbar'), cmd: 'toggleStatusbar' },
+      { label: t('アウトラインを表示'), checked: isPaneVisible('no-outline'), cmd: 'toggleOutline' },
+      { label: t('ステータスバーを表示'), checked: isPaneVisible('no-statusbar'), cmd: 'toggleStatusbar' },
       null,
-      { label: 'ソースモード', checked: state.sourceMode, cmd: 'toggleSource' },
+      { label: t('ソースモード'), checked: state.sourceMode, cmd: 'toggleSource' },
       null,
       // 表示倍率（mde のステータスバーの「－」「100%」「＋」と同じ）
-      { label: `表示倍率：${Math.round(zoomLevel * 100)}%`, heading: true },
-      { label: '拡大', key: 'Ctrl++', cmd: 'zoomIn', disabled: zoomLevel >= ZOOM_MAX },
-      { label: '縮小', key: 'Ctrl+-', cmd: 'zoomOut', disabled: zoomLevel <= ZOOM_MIN },
-      { label: '100%に戻す', key: 'Ctrl+0', cmd: 'zoomReset', disabled: 1 === zoomLevel },
+      { label: t('表示倍率：{0}%', Math.round(zoomLevel * 100)), heading: true },
+      { label: t('拡大'), key: 'Ctrl++', cmd: 'zoomIn', disabled: zoomLevel >= ZOOM_MAX },
+      { label: t('縮小'), key: 'Ctrl+-', cmd: 'zoomOut', disabled: zoomLevel <= ZOOM_MIN },
+      { label: t('100%に戻す'), key: 'Ctrl+0', cmd: 'zoomReset', disabled: 1 === zoomLevel },
       null,
-      { label: '段落中の改行', heading: true },
-      { label: 'ソースの通りに改行する', checked: !joinSoftBreaks, cmd: 'softBreakSource' },
-      { label: '空行が入るまで改行しない', checked: joinSoftBreaks, cmd: 'softBreakJoin' },
+      { label: t('段落中の改行'), heading: true },
+      { label: t('ソースの通りに改行する'), checked: !joinSoftBreaks, cmd: 'softBreakSource' },
+      { label: t('空行が入るまで改行しない'), checked: joinSoftBreaks, cmd: 'softBreakJoin' },
       null,
-      { label: '本文の幅', heading: true },
-      { label: '読みやすい幅にする（最大 884px）', checked: !fullWidth, cmd: 'docWidthLimited' },
-      { label: '編集ペインの幅に合わせる', checked: fullWidth, cmd: 'docWidthFull' },
+      { label: t('本文の幅'), heading: true },
+      { label: t('読みやすい幅にする（最大 884px）'), checked: !fullWidth, cmd: 'docWidthLimited' },
+      { label: t('編集ペインの幅に合わせる'), checked: fullWidth, cmd: 'docWidthFull' },
       null,
-      { label: '文字の色', heading: true },
-      { label: 'くっきりした色', checked: 'sharp' === textColor, cmd: 'textColorSharp' },
-      { label: '目にやさしい色', checked: 'soft' === textColor, cmd: 'textColorSoft' },
+      { label: t('文字の色'), heading: true },
+      { label: t('くっきりした色'), checked: 'sharp' === textColor, cmd: 'textColorSharp' },
+      { label: t('目にやさしい色'), checked: 'soft' === textColor, cmd: 'textColorSoft' },
       null,
-      { label: '表示スタイル', heading: true },
-      { label: 'GitHubスタイル', checked: 'github' === docStyle, cmd: 'docStyleGithub' },
-      { label: 'VSCodeスタイル', checked: 'vscode' === docStyle, cmd: 'docStyleVscode' },
+      { label: t('表示スタイル'), heading: true },
+      { label: t('GitHubスタイル'), checked: 'github' === docStyle, cmd: 'docStyleGithub' },
+      { label: t('VSCodeスタイル'), checked: 'vscode' === docStyle, cmd: 'docStyleVscode' },
       null,
-      { label: 'テーマ', heading: true },
-      { label: 'Windows の設定に合わせる', checked: 'system' === themeMode, cmd: 'themeSystem' },
-      { label: 'ライト', checked: 'light' === themeMode, cmd: 'themeLight' },
-      { label: 'ダーク', checked: 'dark' === themeMode, cmd: 'themeDark' },
+      { label: t('テーマ'), heading: true },
+      { label: t('Windows の設定に合わせる'), checked: 'system' === themeMode, cmd: 'themeSystem' },
+      { label: t('ライト'), checked: 'light' === themeMode, cmd: 'themeLight' },
+      { label: t('ダーク'), checked: 'dark' === themeMode, cmd: 'themeDark' },
+      null,
+      // 画面の文字の言語（mde と同じ。言語の名前は、どちらの言語で表示している時も、その言語の書き方のまま）。
+      // 選んだ言語は、ホストが保存して、すべてのウィンドウ・ダイアログに反映する（language）
+      { label: t('言語'), heading: true },
+      { label: '日本語', checked: 'ja' === uiLanguage, cmd: 'languageJa' },
+      { label: 'English', checked: 'en' === uiLanguage, cmd: 'languageEn' },
     ],
   },
   help: {
     button: $('menu-help'),
     key: 'h',
     items: () => [
-      { label: 'Readmeを開く', key: 'F1', cmd: 'readme' },
+      { label: t('Readmeを開く'), key: 'F1', cmd: 'readme' },
       null,
-      { label: 'バージョン情報', cmd: 'about' },
+      { label: t('バージョン情報'), cmd: 'about' },
     ],
   },
 };
@@ -1875,6 +1903,29 @@ window.addEventListener('keydown', (e) => {
   else if ('w' === k && !e.shiftKey) { e.preventDefault(); commands.close(); }
 });
 
+// ---- 画面の文字の言語（メニュー「表示」→「言語」。mde と同じ。i18n.js）---------------------------------------
+/** 今の言語（'ja'・'en'。ホストが init・language で知らせる。メニューの ✓ に使う）。 */
+let uiLanguage = 'ja';
+
+/**
+ * 画面の文字の言語を変える（i18n.js の setLanguage。index.html に書いた文字も置き換える）。
+ * @param {string} a_lang 'en'：英語、それ以外：日本語
+ */
+function applyLanguage(a_lang) {
+  uiLanguage = 'en' === a_lang ? 'en' : 'ja';
+  setLanguage(uiLanguage);
+}
+
+// 言語を変えた時：その時々に作る文字（ステータスバー・アウトライン・新規の文書の名前等）を、今の言語で作り直す
+onLanguageChange(() => {
+  if (!state.path) state.name = t('無題');
+  $('status-dirty').textContent = state.dirty ? t('● 未保存') : '';
+  if (!host) $('status-host').textContent = t('ブラウザ単体（保存・開くは無効）');
+  updatePaneButtons();
+  updateTitle();
+  buildOutline();
+});
+
 // ---- テーマ（ライト・ダーク。ホストの Theme.cs が決めて、theme で知らせる）---------------------------------
 /** ホストから届く配色の値と、それを入れる CSS の変数（app.css の body.theme-dark）。 */
 const THEME_VARS = {
@@ -1939,7 +1990,7 @@ if (host) {
     if ('load' === msg.cmd) {
       // ファイルを開いた（起動時の引数・開くダイアログ・相対パスのリンク・フォルダビュー・検索結果）
       const samePath = !!state.path && !!msg.path && pathKey(state.path) === pathKey(msg.path);
-      if (samePath && state.dirty && !confirm('保存されていない変更を破棄して、ファイルを読み直しますか？')) {
+      if (samePath && state.dirty && !confirm(t('保存されていない変更を破棄して、ファイルを読み直しますか？'))) {
         resolveOpenWaiter(msg.path, true);
         return;
       }
@@ -1996,9 +2047,9 @@ if (host) {
       for (const p of msg.saved || []) pendingEdits.delete(pathKey(p));
       folderView.refresh();
       syncDirtyToHost();
-      let text = `${(msg.saved || []).length} 個のファイルを保存しました。`;
+      let text = t('{0} 個のファイルを保存しました。', (msg.saved || []).length);
       if (msg.failed && msg.failed.length) {
-        text += `\n\n保存に失敗したファイル:\n${msg.failed.map((f) => `${f.path} (${f.message})`).join('\n')}`;
+        text += t('\n\n保存に失敗したファイル:\n{0}', msg.failed.map((f) => `${f.path} (${f.message})`).join('\n'));
       }
       alert(text);
     } else if ('saved' === msg.cmd) {
@@ -2059,7 +2110,12 @@ if (host) {
     } else if ('init' === msg.cmd) {
       // 起動直後：ホストの設定。Debug ビルドの時は、停止・入力遅延の回数を数えて表示する
       state.tempDir = msg.tempDir || null;
+      // 画面の文字の言語（メニュー「表示」→「言語」。決まっていなければ Windows の表示言語。ホストが決める）
+      if (msg.language) applyLanguage(msg.language);
       if (msg.debug) startStallMonitor();
+    } else if ('language' === msg.cmd) {
+      // メニュー「表示」→「言語」で言語を変えた（ほかのウィンドウで変えた時も届く）
+      applyLanguage(msg.lang);
     } else if ('imagesImported' === msg.cmd) {
       // 他のアプリの画像を、一時フォルダへコピーし終えた（importImages）
       const resolve = importWaiters.get(msg.id);
@@ -2099,10 +2155,15 @@ if (host) {
       tableAnchor = null;
       if (msg.rows > 0 && msg.cols > 0 && !state.sourceMode) editor.insertTable(anchor, msg.rows, msg.cols);
     } else if ('linkUrl' === msg.cmd) {
-      // 右クリックの「リンクにする…」のダイアログを閉じた（url が空なら取りやめ）
+      // 右クリックの「リンクにする…」「リンクを編集…」のダイアログを閉じた（url が空なら取りやめ）
       const range = linkRange;
+      const target = linkEditTarget;
       linkRange = null;
-      if (msg.url && !state.sourceMode) editor.makeLink(range, msg.url);
+      linkEditTarget = null;
+      if (msg.url && !state.sourceMode) {
+        if (target) editor.editLink(target, msg.url);
+        else if (range) editor.makeLink(range, msg.url);
+      }
     } else if ('pdfExported' === msg.cmd) {
       // PDF に書き出し終わった（キャンセルした場合も）。印刷用の要素を空にする
       exportingPdf = false;
@@ -2110,7 +2171,7 @@ if (host) {
     }
   });
 } else {
-  $('status-host').textContent = 'ブラウザ単体（保存・開くは無効）';
+  $('status-host').textContent = t('ブラウザ単体（保存・開くは無効）');
 }
 
 // ---- 停止・入力遅延の検出（IMEフリーズ検証用。Debug ビルドの時だけ）------------
@@ -2133,7 +2194,7 @@ function startStallMonitor() {
     if (gap > 200) {
       stalls++;
       maxStall = Math.max(maxStall, gap);
-      $('status-stall').textContent = `停止 ${stalls}回（最長 ${Math.round(maxStall)}ms）`;
+      $('status-stall').textContent = t('停止 {0}回（最長 {1}ms）', stalls, Math.round(maxStall));
     }
     lastTick = now;
   }, 20);
@@ -2145,14 +2206,14 @@ function startStallMonitor() {
       if (lag > 200 && lag < 60000) {
         lags++;
         maxLag = Math.max(maxLag, lag);
-        $('status-lag').textContent = `入力遅延 ${lags}回（最長 ${Math.round(maxLag)}ms）`;
+        $('status-lag').textContent = t('入力遅延 {0}回（最長 {1}ms）', lags, Math.round(maxLag));
       }
     }, true);
   }
   setTimeout(() => {
     stalls = 0; maxStall = 0; lags = 0; maxLag = 0;
-    $('status-stall').textContent = '停止 0回';
-    $('status-lag').textContent = '入力遅延 0回';
+    $('status-stall').textContent = t('停止 0回');
+    $('status-lag').textContent = t('入力遅延 0回');
   }, 2000);
 }
 

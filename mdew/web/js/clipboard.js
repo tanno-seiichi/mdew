@@ -13,6 +13,7 @@
 //
 // クリップボードへの書き込みは、copy イベントで行う（writeClipboard。document.execCommand('copy') で起こす）。
 import { serializeBlock, serializeInline, escapeText, imageSource } from './markdown.js';
+import { t as tr } from './i18n.js';
 
 /** mdew 用の Markdown をクリップボードに入れる時の形式の名前。 */
 export const MARKDOWN_MIME = 'text/x-mdew-markdown';
@@ -163,7 +164,47 @@ function selectionContainer(a_range, a_root) {
     el = el.parentElement;
   }
   container.append(wrapped);
+  // 範囲の端が次の段落・項目のちょうど先頭（前の段落のちょうど末尾）にある時、文字の無いその段落・項目が範囲に入り、
+  // 貼り付けると空の項目（「-」だけの行。直前の行が見出しの下線とみなされることもあった）や空の段落ができていた。
+  // 両端の、文字の無い要素は除く（mde の MainWindow.TryBuildSelectionMarkdown と同じ）
+  trimEmptyEdge(container, true);
+  trimEmptyEdge(container, false);
   return { inline: false, container };
+}
+
+/** 端の要素を取り除かない要素（表の中の構造。空のセルにも意味がある）。 */
+const KEEP_EDGE_TAGS = /^(TABLE|THEAD|TBODY|TR|TD|TH)$/;
+
+/**
+ * 文字・画像・水平線・チェックボックスの無い要素か。
+ * @param {Element} a_el 要素
+ * @returns {boolean}
+ */
+const isEmptyElement = (a_el) => !/^(IMG|HR)$/.test(a_el.tagName) && '' === clean(a_el.textContent).trim() &&
+  !a_el.querySelector('img,hr,input');
+
+/**
+ * 要素の端（最後か最初）にある、文字の無い要素を取り除く。リスト・項目・引用の中は、その中の端も見る。
+ * @param {Element} a_el 要素
+ * @param {boolean} a_last true なら最後の側、false なら最初の側
+ */
+function trimEmptyEdge(a_el, a_last) {
+  for (;;) {
+    const child = a_last ? a_el.lastChild : a_el.firstChild;
+    if (!child) return;
+    if (1 !== child.nodeType) {
+      if (3 === child.nodeType && '' !== clean(child.data).trim()) return;
+      child.remove();
+      continue;
+    }
+    if (KEEP_EDGE_TAGS.test(child.tagName)) return;
+    if (isEmptyElement(child)) {
+      child.remove();
+      continue;
+    }
+    if (/^(UL|OL|LI|BLOCKQUOTE|DIV)$/.test(child.tagName)) trimEmptyEdge(child, a_last);
+    return;
+  }
 }
 
 /**
@@ -185,7 +226,20 @@ export function buildCopyData(a_sel, a_root, a_opts, a_imageUrl) {
   if (inline) {
     markdown = serializeInline(container).replace(/\n+$/, '');
   } else {
-    markdown = [...container.children].map((c) => serializeBlock(c, a_opts)).filter((t) => '' !== t).join('\n\n');
+    // 空の段落（空の行）は、保存する時と同じく、次のブロックの前の空行を増やして残す（空の行1つにつき空行2つ。
+    // mde の BlocksToMarkdown と同じ）。範囲の先頭・最後の空の段落は書き出さない
+    markdown = '';
+    let emptyCount = 0;
+    for (const c of container.children) {
+      const t = serializeBlock(c, a_opts);
+      if ('' === t) {
+        if ('' !== markdown && 'P' === c.tagName) emptyCount++;
+        continue;
+      }
+      if ('' !== markdown) markdown += '\n\n' + '\n\n'.repeat(emptyCount);
+      markdown += t;
+      emptyCount = 0;
+    }
   }
   // HTML：他のアプリで見やすいよう、表に罫線を付け、画像はファイルの場所にする
   for (const img of container.querySelectorAll('img')) {
@@ -193,7 +247,7 @@ export function buildCopyData(a_sel, a_root, a_opts, a_imageUrl) {
     if (url) {
       img.setAttribute('src', url);
     } else {
-      img.replaceWith(`[画像${img.alt ? `: ${img.alt}` : ''}]`);
+      img.replaceWith(img.alt ? tr('[画像: {0}]', img.alt) : tr('[画像]'));
     }
   }
   for (const node of container.querySelectorAll('*')) {
@@ -319,14 +373,14 @@ function appendInlines(a_row, a_nodes, a_imageUrl, a_outerMore) {
 function appendImage(a_row, a_img, a_imageUrl, a_more) {
   const url = a_imageUrl(a_img);
   if (!url) {
-    const placeholder = `[画像${a_img.alt ? `: ${a_img.alt}` : ''}]`;
+    const placeholder = a_img.alt ? tr('[画像: {0}]', a_img.alt) : tr('[画像]');
     a_row.text += placeholder;
     a_row.html += esc(placeholder);
     return;
   }
   a_row.html += `<img src="${esc(url)}"${a_img.width ? ` width="${a_img.width}"` : ''}>`;
   if (a_more) a_row.html += '<br>';
-  a_row.text += '[画像]';
+  a_row.text += tr('[画像]');
   if (a_img.height) a_row.imageHeight = Math.max(a_row.imageHeight, a_img.height);
 }
 
@@ -513,7 +567,7 @@ function collectListRows(a_list, a_range, a_depth, a_rows, a_imageUrl) {
     if (overlaps(a_range, contentsRange(li, firstBlock))) {
       row = newRow(false);
       const box = li.querySelector(':scope > input[type=checkbox]');
-      const marker = box ? (box.checked ? '☑ ' : '☐ ') : ordered ? `${n}. ` : '・ ';
+      const marker = box ? (box.checked ? '☑ ' : '☐ ') : ordered ? `${n}. ` : tr('・ ');
       const prefix = '　　'.repeat(a_depth) + marker;
       row.text = prefix;
       row.html = esc(prefix);

@@ -3,7 +3,8 @@
 <Window x:Class="mdew.dialog.PdfMarginDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="PDFの余白を設定"
+        xmlns:local="clr-namespace:mdew"
+        Title="PDFの余白を設定" local:Loc.En="PDF Margins"
         Width="360"
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
@@ -25,24 +26,24 @@
         </ResourceDictionary>
     </Window.Resources>
     <StackPanel Margin="22">
-        <TextBlock Text="PDFに書き出す際の、上下左右の余白（px）を設定してください" Margin="0,0,0,16"
+        <TextBlock Text="PDFに書き出す際の、上下左右の余白（px）を設定してください" local:Loc.En="Set the top, bottom, left, and right margins (px) for PDF export" Margin="0,0,0,16"
                    Foreground="{DynamicResource DlgText}" FontWeight="Bold" TextWrapping="Wrap"/>
 
-        <TextBlock Text="上の余白" Style="{StaticResource Caption}"/>
+        <TextBlock Text="上の余白" local:Loc.En="Top margin" Style="{StaticResource Caption}"/>
         <TextBox x:Name="m_topBox" Margin="0,0,0,14" Padding="6,4"/>
 
-        <TextBlock Text="下の余白" Style="{StaticResource Caption}"/>
+        <TextBlock Text="下の余白" local:Loc.En="Bottom margin" Style="{StaticResource Caption}"/>
         <TextBox x:Name="m_bottomBox" Margin="0,0,0,14" Padding="6,4"/>
 
-        <TextBlock Text="左の余白" Style="{StaticResource Caption}"/>
+        <TextBlock Text="左の余白" local:Loc.En="Left margin" Style="{StaticResource Caption}"/>
         <TextBox x:Name="m_leftBox" Margin="0,0,0,14" Padding="6,4"/>
 
-        <TextBlock Text="右の余白" Style="{StaticResource Caption}"/>
+        <TextBlock Text="右の余白" local:Loc.En="Right margin" Style="{StaticResource Caption}"/>
         <TextBox x:Name="m_rightBox" Margin="0,0,0,22" Padding="6,4"/>
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Content="既定値に戻す" MinWidth="100" Margin="0,0,8,0" Click="ResetClick"/>
-            <Button Content="キャンセル" MinWidth="84" Margin="0,0,8,0" IsCancel="True"/>
+            <Button Content="既定値に戻す" local:Loc.En="Restore Defaults" MinWidth="100" Margin="0,0,8,0" Click="ResetClick"/>
+            <Button Content="キャンセル" local:Loc.En="Cancel" MinWidth="84" Margin="0,0,8,0" IsCancel="True"/>
             <Button Content="OK" MinWidth="84" IsDefault="True" Click="OkClick"/>
         </StackPanel>
     </StackPanel>

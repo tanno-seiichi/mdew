@@ -28,6 +28,7 @@
 		<Component Id="Web.js.editor.js.Component" Directory="WebJsFolder" Guid="*"><File Id="Web.js.editor.js" Source="web\js\editor.js" KeyPath="yes" /></Component>
 		<Component Id="Web.js.find.js.Component" Directory="WebJsFolder" Guid="*"><File Id="Web.js.find.js" Source="web\js\find.js" KeyPath="yes" /></Component>
 		<Component Id="Web.js.folder.js.Component" Directory="WebJsFolder" Guid="*"><File Id="Web.js.folder.js" Source="web\js\folder.js" KeyPath="yes" /></Component>
+		<Component Id="Web.js.i18n.js.Component" Directory="WebJsFolder" Guid="*"><File Id="Web.js.i18n.js" Source="web\js\i18n.js" KeyPath="yes" /></Component>
 		<Component Id="Web.js.main.js.Component" Directory="WebJsFolder" Guid="*"><File Id="Web.js.main.js" Source="web\js\main.js" KeyPath="yes" /></Component>
 		<Component Id="Web.js.markdown.js.Component" Directory="WebJsFolder" Guid="*"><File Id="Web.js.markdown.js" Source="web\js\markdown.js" KeyPath="yes" /></Component>
 
@@ -67,6 +68,27 @@
 			<RegistryValue Root="HKLM" Key="Software\tanno-seiichi\mdew" Name="OldContextMenuRemoved" Type="integer" Value="1" KeyPath="yes" />
 			<RemoveRegistryKey Root="HKCR" Key="SystemFileAssociations\.md\shell\OpenWithMde" Action="removeOnInstall" />
 			<RemoveRegistryKey Root="HKCR" Key="Directory\Background\shell\OpenWithMde" Action="removeOnInstall" />
+		</Component>
+
+		<!-- mdew を、.md・.markdown を開けるアプリとして Windows に登録する（既定のアプリにはしない。「プログラムから開く」の
+		     候補に出る）。mdew がファイルを開く・保存するたびに Windows の「最近使ったもの」へ登録したファイル
+		     （TaskbarJumpList.cs の AddToWindowsRecent。SHAddToRecentDocs）が、タスクバーの mdew のアイコンの右クリックの一覧に
+		     表示されるには、この登録が必要（mde と同じ）。 -->
+		<Component Id="ApplicationsRegistration.Component" Directory="INSTALLFOLDER" Guid="*">
+			<RegistryValue Root="HKCR" Key="Applications\mdew.exe" Name="FriendlyAppName" Type="string" Value="mdew" KeyPath="yes" />
+			<!-- SupportedTypes は値の名前（拡張子）だけが使われる。WiX は空の Value を受け付けないため、値には拡張子を入れておく -->
+			<RegistryValue Root="HKCR" Key="Applications\mdew.exe\SupportedTypes" Name=".md" Type="string" Value=".md" />
+			<RegistryValue Root="HKCR" Key="Applications\mdew.exe\SupportedTypes" Name=".markdown" Type="string" Value=".markdown" />
+			<RegistryValue Root="HKCR" Key="Applications\mdew.exe\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]mdew.exe&quot; &quot;%1&quot;" />
+		</Component>
+
+		<!-- 「プログラムから開く」等で mdew を選んだ時に Windows がユーザーごとに作る登録（HKCU の Applications\mdew.exe）を、
+		     アンインストールの時に消す（mde と同じ。インストーラーが作ったものではないため、消さないと、アンインストールした後も
+		     「プログラムから開く」に mdew が残り、選んでも起動しない）。ユーザーごとの登録を扱うため、上のコンポーネントとは分け、
+		     KeyPath もユーザーごとの値にする（同じコンポーネントにすると ICE57 のエラーになる）。 -->
+		<Component Id="UserApplicationsCleanup.Component" Directory="INSTALLFOLDER" Guid="*">
+			<RegistryValue Root="HKCU" Key="Software\tanno-seiichi\mdew" Name="UserApplicationsCleanup" Type="integer" Value="1" KeyPath="yes" />
+			<RemoveRegistryKey Root="HKCU" Key="Software\Classes\Applications\mdew.exe" Action="removeOnUninstall" />
 		</Component>
 
 		<!-- License -->

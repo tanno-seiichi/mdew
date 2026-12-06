@@ -13,11 +13,39 @@
 //  - 貼り付け：文字は Markdown として読み、書式にして貼る（Ctrl+Shift+V は書式なし）。Excel 等の表は表にして貼る。
 //  - コピー：他のアプリ向けの HTML と、mdew どうしで書式を保つ Markdown も一緒にコピーする（clipboard.js）。
 //  - 画像：ダブルクリック・右クリックの「画像を開く」で、既定のアプリで開く（ホストが開く）。
-import { parseBlocks, renderBlock, renderInline, serializeBlock, imageSource, RE_BARE_EMAIL, RE_EMAIL_PREV_CHAR } from './markdown.js';
+import { parseBlocks, renderBlock, renderInline, serializeBlock, imageSource, imageMarkupWithWidth, gapLineCount, blankLinesIn, RE_BARE_EMAIL, RE_EMAIL_PREV_CHAR,
+  RE_BARE_URL, RE_URL_PREV_CHAR, linkTarget } from './markdown.js';
+import { t } from './i18n.js';
 import {
   MARKDOWN_MIME, setClipboardData, writeClipboard, lastCopiedMarkdown, buildCopyData, buildExcelCopy, buildTableCopy,
   tableFromHtml, tableFromTsv, rowsToMarkdownTable, imageSourcesInRows, cellMarkdown, htmlToMarkdown,
 } from './clipboard.js';
+
+/** 右クリックの「画像のサイズ」の倍率（%。元の画像の大きさに対する割合）。 */
+const IMAGE_SIZE_PERCENTS = [25, 33, 50, 67, 80, 100, 150, 200];
+
+/**
+ * 画像の大きさの指定（width・height 属性と、style の width・zoom）から求めた、表示の幅（px。画面の幅に収めるための縮小は
+ * 含めない）。指定が無ければ、元の画像の幅。
+ * @param {HTMLImageElement} a_img 画像（読み込み済み）
+ * @returns {number}
+ */
+function imageDisplayWidth(a_img) {
+  const natural = a_img.naturalWidth;
+  const px = (a_value) => (a_value && /^\d+(?:\.\d+)?(?:px)?$/.test(a_value.trim()) ? parseFloat(a_value) : 0);
+  // style の指定は、width・height 属性より優先される（ブラウザーの表示と同じ）
+  let width = px(a_img.style.width) || px(a_img.getAttribute('width'));
+  if (!width) {
+    const height = px(a_img.style.height) || px(a_img.getAttribute('height'));
+    width = height && a_img.naturalHeight ? natural * height / a_img.naturalHeight : natural;
+  }
+  const zoom = (a_img.style.zoom || '').trim();
+  if (zoom) {
+    const z = zoom.endsWith('%') ? parseFloat(zoom) / 100 : parseFloat(zoom);
+    if (z > 0) width *= z;
+  }
+  return width;
+}
 
 /** 文字を書く単位の要素（カーソルのある「行」を探す時に使う）。 */
 const TEXT_BLOCK_SELECTOR = 'p,h1,h2,h3,h4,h5,h6,li,pre,td,th,div.md-raw';
@@ -36,7 +64,9 @@ export class Editor {
    * @param {object} a_handlers main.js に知らせるための関数
    * @param {() => void} a_handlers.onChange 内容が変わった（未保存の表示・アウトラインの更新用）
    * @param {(file: File) => void} a_handlers.onPasteImage 画像が貼り付けられた（ホストに保存を依頼する）
-   * @param {(href: string) => void} a_handlers.onOpenLink リンクがクリックされた
+   * @param {(href: string) => void} a_handlers.onOpenLink リンクがクリックされた（右クリックの「リンクを開く」も）
+   * @param {(link: HTMLAnchorElement) => void} a_handlers.onEditLink 右クリックの「リンクを編集…」（新しいリンク先を聞いて
+   *   editLink を呼ぶ）
    * @param {(href: string|null) => void} a_handlers.onHoverLink リンクの上にマウスが乗った（離れたら null）
    * @param {(message: string) => void} a_handlers.onError 利用者に知らせるエラー
    * @param {(src: string) => void} a_handlers.onOpenImage 画像を既定のアプリで開く（書かれたままの参照先）
@@ -44,10 +74,13 @@ export class Editor {
    *   http…。他のアプリへのコピー用。分からなければ null）
    * @param {(srcs: string[]) => Promise<(string|null)[]>} a_handlers.importImages 他のアプリが置いた画像のファイル
    *   （Excel の一時ファイル等）を、貼り付けた画像としてホストにコピーしてもらう（URL を返す。コピーできなければ null）
+   * @param {() => void} [a_handlers.onOpenHelp] ヘルプを開く（右クリックの「ヘルプを開く」。無ければメニューに出さない）
    */
   constructor(a_root, a_handlers) {
     this.m_root = a_root;
     this.m_handlers = a_handlers;
+    /** 読み取り専用か（ヘルプを表示している時。setReadOnly）。 */
+    this.m_readOnly = false;
     /** 最上位のブロック → 読み込み時の情報 {index:何番目のブロックか, start, end:元テキストの中の位置}。 */
     this.m_info = new WeakMap();
     /** 読み込み後（保存後）に中身が変わった最上位のブロック。 */
@@ -117,6 +150,8 @@ export class Editor {
     });
     document.addEventListener('mouseup', () => { this.m_dragSelecting = false; });
     a_root.addEventListener('click', (e) => this.onClick(e));
+    // マウスの中ボタンでのリンクのクリックも、ホストの Webview に届かないようにする（onClick の stopLinkNavigation 参照）
+    a_root.addEventListener('auxclick', (e) => this.stopLinkNavigation(e));
     a_root.addEventListener('contextmenu', (e) => this.onContextMenu(e));
     // リンクの上にマウスを乗せた時に、ステータスバーへリンク先を出す（文書の要素には手を加えない）
     a_root.addEventListener('mouseover', (e) => {
@@ -185,6 +220,15 @@ export class Editor {
     const fragment = document.createDocumentFragment();
     const template = document.createElement('template');
     blocks.forEach((b, i) => {
+      // ブロックの間の空行が3つ以上ある時は、空の段落を置く（gapLineCount。保存する時は、空の段落1つを
+      // 空行2つとして書き出す。serialize）
+      if (i > 0) {
+        for (let n = gapLineCount(blankLinesIn(a_markdown.slice(blocks[i - 1].end, b.start))); n > 0; n--) {
+          const p = document.createElement('p');
+          p.appendChild(document.createElement('br'));
+          fragment.append(p);
+        }
+      }
       template.innerHTML = renderBlock(b);
       const nodes = [...template.content.children];
       if (nodes[0]) this.m_info.set(nodes[0], { index: i, start: b.start, end: b.end });
@@ -216,19 +260,27 @@ export class Editor {
     let prev = null;
     let lastInfo = null;
     const positions = [];
+    // 前のブロックの後ろに続いている空の段落の数。ブロックの間の空の段落は、1つを空行2つとして書き出す（読み込む時は、
+    // 空行の数から空の段落を置く。load・gapLineCount）。文書の先頭・最後の空の段落は書き出さない
+    let emptyCount = 0;
     for (const el of this.m_root.children) {
       const info = this.m_info.get(el);
       const changed = !info || this.m_dirty.has(el);
       const text = changed ? serializeBlock(el, opts) : source.slice(info.start, info.end);
-      if ('' === text) continue; // 空の段落（Enter で作っただけの行など）は書き出さない
+      if ('' === text) {
+        if (positions.length > 0 && 'P' === el.tagName) emptyCount++;
+        continue;
+      }
       if (0 === positions.length) {
         // 先頭のブロックが読み込み時の先頭のままなら、その前にあった元テキスト（空行等）も残す
         if (info && 0 === info.index) out += source.slice(0, info.start);
-      } else if (info && prev && info.index === prev.index + 1) {
-        out += source.slice(prev.end, info.start); // 元の区切り（空行の数など）
+      } else if (info && prev && info.index === prev.index + 1 &&
+        emptyCount === gapLineCount(blankLinesIn(source.slice(prev.end, info.start)))) {
+        out += source.slice(prev.end, info.start); // 元の区切り（空行の数など。間の空の段落の数が読み込んだ時のまま）
       } else {
-        out += '\n\n';
+        out += '\n\n' + '\n\n'.repeat(emptyCount);
       }
+      emptyCount = 0;
       const start = out.length;
       out += text;
       positions.push({ el, start, end: out.length });
@@ -303,7 +355,34 @@ export class Editor {
     sel.removeAllRanges();
     sel.addRange(range);
     this.m_pasteRange = null;
+    this.breakLineAfterImage();
     this.changed();
+  }
+
+  /**
+   * 貼り付けた画像の後ろで改行して、次の行の先頭にカーソルを置く（続けて文字を書きやすいように。mde と同じ）。
+   * 改行のしかたは Enter キーと同じ（段落を分ける）。ただし、次の場合は Enter キーと違う：
+   *  - 箇条書きの項目と表のセルでは、Shift+Enter と同じく、同じ項目・セルの中で行を増やす（画像の後に、その項目・セルの
+   *    説明を続けて書けるように。表のセルの Enter は、下のセルへ移るため）
+   *  - 見出しでは、見出しの後ろに新しい段落を作る
+   * 画像の挿入と同じ「元に戻す」の1回にまとめる（ブラウザ標準の改行の操作（execCommand）は beforeinput を出さないため、
+   * 別の「元に戻す」にはならない）。
+   */
+  breakLineAfterImage() {
+    const block = this.currentTextBlock();
+    if (!block || block.closest('pre,.md-raw')) return;
+    const tag = block.tagName;
+    this.m_root.focus();
+    if ('LI' === tag || 'TD' === tag || 'TH' === tag) {
+      document.execCommand('insertLineBreak');
+    } else if (/^H[1-6]$/.test(tag)) {
+      const p = document.createElement('p');
+      p.appendChild(document.createElement('br'));
+      block.after(p);
+      this.placeCaretAtStart(p);
+    } else {
+      document.execCommand('insertParagraph');
+    }
   }
 
   /**
@@ -317,6 +396,24 @@ export class Editor {
   /** 編集領域にキーボードの入力先を移す（カーソル位置はそのまま）。 */
   focus() {
     this.m_root.focus();
+  }
+
+  /**
+   * 読み取り専用にする（ヘルプを表示する時）。文字の入力・貼り付け・チェックボックスの切り替え等をできなくし、右クリックの
+   * メニューは、コピー・すべて選択等の編集しない項目だけにする。文字の選択・コピー・リンクを開く・スクロールはできる。
+   * @param {boolean} a_on 読み取り専用にするか
+   */
+  setReadOnly(a_on) {
+    this.m_readOnly = a_on;
+    this.m_root.contentEditable = a_on ? 'false' : 'true';
+    // 編集できなくしても、キーボードでスクロールできるよう、入力先にはなれるようにする
+    if (a_on) this.m_root.tabIndex = -1;
+    else this.m_root.removeAttribute('tabindex');
+  }
+
+  /** 読み取り専用か。 */
+  get readOnly() {
+    return this.m_readOnly;
   }
 
   // ===== 変更の追跡 =====
@@ -656,6 +753,184 @@ export class Editor {
     return false;
   }
 
+  /**
+   * 表のセル等の中で、カーソルが一番上（a_dir が -1）・一番下（1）の行にあるか（上下キーで、セルの中の行の間を移るか、
+   * 上下のセルへ移るかを決める。mde の TableEditor.IsCaretOnEdgeLine と同じ）。セルが空等で位置が分からない時は true。
+   * @param {HTMLElement} a_cell セル（表の前後のブロックにも使う）
+   * @param {number} a_dir -1：上、1：下
+   * @returns {boolean}
+   */
+  isCaretOnEdgeLine(a_cell, a_dir) {
+    const sel = getSelection();
+    if (!sel.rangeCount) return true;
+    const caret = sel.getRangeAt(0).cloneRange();
+    caret.collapse(a_dir < 0);
+    const rect = caretRect(caret);
+    const lines = lineRects(a_cell);
+    if (!rect || !lines.length) return true;
+    // 上（下）に、カーソルの行より全体が上（下）にある行が無ければ、一番上（下）の行（同じ行の画像等の背の高いものは、
+    // カーソルの行より上・下にはみ出していても、行としては同じ）
+    const gap = Math.min(rect.height / 2, 4);
+    if (a_dir < 0) return !lines.some((r) => r.bottom <= rect.top + gap);
+    return !lines.some((r) => r.top >= rect.bottom - gap);
+  }
+
+  /**
+   * 上下のセルへ移る（上下キーで一番上・一番下の行にいる時と、Enter）。上へ移る時はセルの一番下の行、下へ移る時は一番上の
+   * 行の、今のカーソルと同じ横の位置に置く（mde の TableEditor.MoveVertical と同じ）。表の一番上・一番下の行からは、表の
+   * 前・後ろのブロックへ移る（前・後ろに文字を書けるブロックが無ければ、空の段落を作る）。
+   * @param {HTMLTableCellElement} a_cell 今のセル
+   * @param {number} a_dir -1：上、1：下
+   * @returns {boolean} 文書を変更したか（段落を作った時）
+   */
+  moveVertical(a_cell, a_dir) {
+    const table = a_cell.closest('table');
+    const rows = [...table.rows];
+    const row = rows[rows.indexOf(a_cell.parentElement) + a_dir];
+    if (!row) {
+      // リストの項目の中の表：表の前（後ろ）の、項目の中の文字へ。後ろに何も無ければ、文書の中で次の、文字を書く要素
+      // （次の項目・リストの後ろの段落等）へ移る（無ければ文書の最後に空の段落を作る）
+      if ('LI' === table.parentElement.tagName) {
+        const moved = this.moveOutOfNestedTable(table, a_dir);
+        if (moved) return 'created' === moved;
+      }
+      // 表の外へ：前のブロックの最後・後ろのブロックの先頭
+      const neighbor = a_dir < 0 ? table.previousElementSibling : table.nextElementSibling;
+      const blocks = neighbor ? (neighbor.matches(TEXT_BLOCK_SELECTOR) ? [neighbor] : [...neighbor.querySelectorAll(TEXT_BLOCK_SELECTOR)]) : [];
+      if (!blocks.length) {
+        this.checkpoint('edit');
+        const p = document.createElement('p');
+        p.appendChild(document.createElement('br'));
+        if (a_dir < 0) table.before(p);
+        else table.after(p);
+        this.placeCaretAtStart(p);
+        p.scrollIntoView({ block: 'nearest' });
+        return true;
+      }
+      if (a_dir < 0) placeCaretAtEnd(blocks[blocks.length - 1]);
+      else this.placeCaretAtStart(blocks[0]);
+      blocks[a_dir < 0 ? blocks.length - 1 : 0].scrollIntoView({ block: 'nearest' });
+      return false;
+    }
+    this.placeCaretInCell(row.cells[Math.min(a_cell.cellIndex, row.cells.length - 1)], a_dir, this.caretX(a_dir));
+    return false;
+  }
+
+  /**
+   * リストの項目の中の表の、一番上の行から上・一番下の行から下へ出る（moveVertical）。表の前（後ろ）に項目の中の文字が
+   * あればそこへ（前は文字の終わり、後ろは文字の始め）。後ろに何も無い時は、文書の中で表の次にある、文字を書く要素の
+   * 先頭へ（無ければ、文書の最後に空の段落を作る）。
+   * @param {HTMLTableElement} a_table 項目の中の表
+   * @param {number} a_dir -1：上、1：下
+   * @returns {string|null} 移った時は 'moved'、段落を作って移った時は 'created'。表の前（後ろ）にブロックの要素がある時は
+   *   null（moveVertical の続きで移る）
+   */
+  moveOutOfNestedTable(a_table, a_dir) {
+    const sibling = a_dir < 0 ? a_table.previousSibling : a_table.nextSibling;
+    const isText = (a_node) => !!a_node && (3 === a_node.nodeType || /^(BR|IMG|SPAN|A|B|STRONG|I|EM|U|S|DEL|CODE|MARK|INPUT)$/.test(a_node.nodeName));
+    if (isText(sibling) && (3 !== sibling.nodeType || '' !== sibling.data.trim() || a_dir < 0)) {
+      // 項目の中の文字（表の前は項目の文字の終わり、後ろは表の直後の文字の始め）
+      const range = document.createRange();
+      if (a_dir < 0) range.setStartBefore(a_table);
+      else range.setStartAfter(a_table);
+      range.collapse(true);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return 'moved';
+    }
+    if (a_dir < 0 || a_table.nextElementSibling) return null;
+    // 文書の中で表の次にある、文字を書く要素（表のセルは除く）
+    const next = [...this.m_root.querySelectorAll(TEXT_BLOCK_SELECTOR)].find((el) =>
+      !/^(TD|TH)$/.test(el.tagName) && !el.contains(a_table) &&
+      (a_table.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (next) {
+      this.placeCaretAtStart(next);
+      next.scrollIntoView({ block: 'nearest' });
+      return 'moved';
+    }
+    this.checkpoint('edit');
+    const p = document.createElement('p');
+    p.appendChild(document.createElement('br'));
+    this.m_root.appendChild(p);
+    this.placeCaretAtStart(p);
+    p.scrollIntoView({ block: 'nearest' });
+    return 'created';
+  }
+
+  /**
+   * 今のカーソルの横の位置（上下キーで移る先の位置を決めるのに使う）。
+   * @param {number} a_dir -1：上へ移る（選択範囲の始まり）、1：下へ移る（選択範囲の終わり）
+   * @returns {number|null} 取れなければ null
+   */
+  caretX(a_dir) {
+    const sel = getSelection();
+    if (!sel.rangeCount) return null;
+    const caret = sel.getRangeAt(0).cloneRange();
+    caret.collapse(a_dir < 0);
+    const rect = caretRect(caret);
+    return rect ? rect.left : null;
+  }
+
+  /**
+   * セルの一番下の行（上へ移ってきた時）・一番上の行（下へ移ってきた時）の、横の位置 a_x にカーソルを置く。
+   * @param {HTMLTableCellElement} a_cell セル
+   * @param {number} a_dir -1：上へ移ってきた、1：下へ移ってきた
+   * @param {number|null} a_x 横の位置（null ならセルの終わり・先頭）
+   */
+  placeCaretInCell(a_cell, a_dir, a_x) {
+    const sel = getSelection();
+    const target = a_cell;
+    const x = a_x;
+    target.scrollIntoView({ block: 'nearest' });
+    const lines = lineRects(target);
+    let range = null;
+    if (null !== x && lines.length && document.caretRangeFromPoint) {
+      const line = a_dir < 0 ? lines.reduce((a, b) => (b.bottom > a.bottom ? b : a)) : lines.reduce((a, b) => (b.top < a.top ? b : a));
+      const box = target.getBoundingClientRect();
+      const px = Math.min(Math.max(x, box.left + 1), box.right - 1);
+      const hit = document.caretRangeFromPoint(px, line.top + line.height / 2);
+      if (hit && target.contains(hit.startContainer)) range = hit;
+    }
+    if (range) {
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else if (a_dir < 0) {
+      placeCaretAtEnd(target);
+    } else {
+      this.placeCaretAtStart(target);
+    }
+  }
+
+  /**
+   * 表の直後のブロックの一番上の行で上キー・直前のブロックの一番下の行で下キーを押した時に、表の一番下・一番上の行の、
+   * 同じ横の位置のセルへ移る（ブラウザ標準では、横の位置に関係なく、最後・最初のセルへ移ってしまうため。mde と同じ）。
+   * @param {HTMLElement} a_block カーソルのある、文字を書く単位の要素（表のセル以外）
+   * @param {number} a_dir -1：上、1：下
+   * @returns {boolean} 表へ移ったか
+   */
+  enterTableVertically(a_block, a_dir) {
+    const top = this.topLevelBlock(a_block);
+    if (!top) return false;
+    const table = a_dir < 0 ? top.previousElementSibling : top.nextElementSibling;
+    if (!table || 'TABLE' !== table.tagName || !table.rows.length || !this.isCaretOnEdgeLine(top, a_dir)) return false;
+    const x = this.caretX(a_dir);
+    const row = table.rows[a_dir < 0 ? table.rows.length - 1 : 0];
+    let cell = row.cells[0];
+    if (null !== x) {
+      // 横の位置を含むセル（無ければ、いちばん近いセル）
+      let best = Infinity;
+      for (const c of row.cells) {
+        const box = c.getBoundingClientRect();
+        const d = x < box.left ? box.left - x : x > box.right ? x - box.right : 0;
+        if (d < best) { best = d; cell = c; }
+      }
+    }
+    this.placeCaretInCell(cell, a_dir, x);
+    return true;
+  }
+
   // ===== 入力のイベント =====
 
   /**
@@ -663,6 +938,7 @@ export class Editor {
    * @param {InputEvent} e
    */
   onBeforeInput(e) {
+    if (this.m_readOnly) { e.preventDefault(); return; }
     if ('historyUndo' === e.inputType) { e.preventDefault(); this.undo(); return; }
     if ('historyRedo' === e.inputType) { e.preventDefault(); this.redo(); return; }
     if (e.isComposing) return;
@@ -671,7 +947,11 @@ export class Editor {
       e.preventDefault();
       return;
     }
-    this.checkpoint(/^(insertText|deleteContent)/.test(e.inputType) ? 'typing' : 'edit');
+    // 範囲を選んでいる時の入力・削除（すべて選択して削除等）は、続けて打った文字とまとめず、それだけで1回の「元に戻す」に
+    // する（まとめると、元に戻した時に、その前に打った文字・消した項目まで一緒に戻っていた）
+    const sel = getSelection();
+    const rangeFlg = 0 < sel.rangeCount && !sel.isCollapsed;
+    this.checkpoint(!rangeFlg && /^(insertText|deleteContent)/.test(e.inputType) ? 'typing' : 'edit');
   }
 
   /**
@@ -679,6 +959,9 @@ export class Editor {
    * @param {InputEvent} e
    */
   onInput(e) {
+    // 削除で段落・見出しがつながった時等に、ブラウザが元の見た目を保とうとして付けた style（文字の大きさ等）を取り除く
+    // （チェックボックスをクリックした時の input は、inputType の無い普通の Event のため、空の文字として扱う）
+    if ((e.inputType || '').startsWith('delete')) this.removeInlineStyles();
     if ('insertParagraph' === e.inputType) this.afterNewParagraph();
     if ('insertLineBreak' === e.inputType) this.markSoftBreak();
     if (!e.isComposing && !this.m_composing && 'insertText' === e.inputType) this.applyInputRules();
@@ -687,7 +970,7 @@ export class Editor {
 
   /**
    * Shift+Enter で入れた改行は、Markdown のソースの改行（1行の終わり）として保存する。
-   * 印の無い <br> は、ソースに書かれていた「<br>」として保存される）。
+   * 印の無い <br> は、ソースに書かれていた「<br>」として保存される。表のセルの中は「<br>」のまま）。
    */
   markSoftBreak() {
     const sel = getSelection();
@@ -695,12 +978,15 @@ export class Editor {
     const node = sel.anchorNode;
     let prev = 3 === node.nodeType ? (0 === sel.anchorOffset ? node.previousSibling : null) : node.childNodes[sel.anchorOffset - 1];
     while (prev && 3 === prev.nodeType && '' === prev.data) prev = prev.previousSibling;
-    if (prev && 'BR' === prev.nodeName && !prev.parentElement.closest('pre,.md-raw')) prev.dataset.soft = '1';
+    // 表のセルの中の改行は、ソースの改行にできない（表の1行が途切れる）ため、印を付けず「<br>」として保存する
+    if (prev && 'BR' === prev.nodeName && !prev.parentElement.closest('pre,.md-raw,td,th')) prev.dataset.soft = '1';
   }
 
   /** 入力された文字に応じて、見た目の書式に変換する（applyBlockRule・applyInlineRule）。 */
   applyInputRules() {
-    if (this.applyBlockRule() || this.applyInlineRule() || this.linkifyEmailBeforeCaret(true)) this.changed();
+    if (this.applyBlockRule() || this.applyInlineRule() || this.linkifyEmailBeforeCaret(true) || this.linkifyUrlBeforeCaret(true)) {
+      this.changed();
+    }
   }
 
   /**
@@ -729,21 +1015,66 @@ export class Editor {
     if (RE_EMAIL_PREV_CHAR.test(body[start - 1] || '')) return false;
     const email = m[0].match(RE_BARE_EMAIL);
     if (!email || email[0].length !== m[0].length) return false;
-    this.checkpoint('edit');
-    const after = node.data.slice(sel.anchorOffset);
-    node.data = body.slice(0, start);
-    const link = document.createElement('a');
-    link.setAttribute('href', `mailto:${email[0]}`);
-    link.dataset.bare = '1';
-    link.textContent = email[0];
-    const rest = document.createTextNode(tail + after);
-    node.after(link, rest);
-    const range = document.createRange();
-    range.setStart(rest, tail.length);
-    range.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(range);
+    this.replaceWithBareLink(sel, node, start, email[0], `mailto:${email[0]}`, tail);
     return true;
+  }
+
+  /**
+   * カーソルの直前に書いた URL（http:// ・ https:// で始まるもの）を、リンク（data-bare。保存する時は書いたまま）にする。
+   * 読み込んだ時と同じ表示にするため（markdown.js の renderInline 参照）、URL の後ろに空白・日本語の文字等（URL に
+   * 使えない文字）を打った時（a_typed）と、Enter を押す直前（!a_typed）に呼ぶ。URL の後ろの句読点（「.」「,」等）は、
+   * 読み込んだ時と同じく URL に含めない。コード・リンクの中では何もしない。
+   * @param {boolean} a_typed URL の後ろに、URL に使えない文字を1文字打った直後か
+   * @returns {boolean} リンクにしたか
+   */
+  linkifyUrlBeforeCaret(a_typed) {
+    const sel = getSelection();
+    if (!sel.rangeCount || !sel.isCollapsed || 3 !== sel.anchorNode.nodeType || !this.m_root.contains(sel.anchorNode)) {
+      return false;
+    }
+    const node = sel.anchorNode;
+    if (node.parentElement.closest('code,pre,.md-raw,a')) return false;
+    const before = node.data.slice(0, sel.anchorOffset);
+    // 打った1文字は、URL に使えない文字の時だけ（URL の途中の文字を打っている間は、まだリンクにしない）
+    if (a_typed && /[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]$/.test(before)) return false;
+    const body = a_typed ? before.slice(0, -1) : before;
+    // URL の始まりの候補：最後の「http://」「https://」
+    const lower = body.toLowerCase();
+    const start = Math.max(lower.lastIndexOf('http://'), lower.lastIndexOf('https://'));
+    if (start < 0 || RE_URL_PREV_CHAR.test(body[start - 1] || '')) return false;
+    const candidate = body.slice(start);
+    const m = candidate.match(RE_BARE_URL);
+    // URL の後ろに残るのは、URL に含めない句読点・閉じ括弧等だけ（空白等をはさんだ先の URL はリンクにしない）
+    if (!m || !/^[?!.,:;_~'*)]*$/.test(candidate.slice(m[0].length))) return false;
+    this.replaceWithBareLink(sel, node, start, m[0], m[0], candidate.slice(m[0].length) + before.slice(body.length));
+    return true;
+  }
+
+  /**
+   * linkifyEmailBeforeCaret・linkifyUrlBeforeCaret：カーソルのある文字の、a_start からのメールアドレス・URL を、
+   * リンク（data-bare）にし、カーソルをその後ろ（a_tail の後ろ）に置く。
+   * @param {Selection} a_sel 選択範囲
+   * @param {Text} a_node カーソルのある文字
+   * @param {number} a_start メールアドレス・URL の始まりの位置
+   * @param {string} a_text リンクの文字
+   * @param {string} a_href リンク先
+   * @param {string} a_tail リンクの後ろに続ける文字（後ろに打った文字等）
+   */
+  replaceWithBareLink(a_sel, a_node, a_start, a_text, a_href, a_tail) {
+    this.checkpoint('edit');
+    const after = a_node.data.slice(a_sel.anchorOffset);
+    a_node.data = a_node.data.slice(0, a_start);
+    const link = document.createElement('a');
+    link.setAttribute('href', a_href);
+    link.dataset.bare = '1';
+    link.textContent = a_text;
+    const rest = document.createTextNode(a_tail + after);
+    a_node.after(link, rest);
+    const range = document.createRange();
+    range.setStart(rest, a_tail.length);
+    range.collapse(true);
+    a_sel.removeAllRanges();
+    a_sel.addRange(range);
   }
 
   /**
@@ -809,9 +1140,13 @@ export class Editor {
   applyInlineRule() {
     const sel = getSelection();
     if (!sel.isCollapsed || 3 !== sel.anchorNode.nodeType) return false;
+    if (sel.anchorNode.parentElement.closest('code,pre,.md-raw,a')) return false;
+    // 貼り付け・IME・前の変換の目印（ゼロ幅の空白）等で、文字のノードが分かれていることがあるため、隣り合う文字のノードを
+    // 1つにまとめてから調べる（「[表示する文字](」の後ろに URL を貼り付けてから「)」を打った時等も変換できるように）
+    mergeAdjacentTextAtCaret();
     const node = sel.anchorNode;
-    if (node.parentElement.closest('code,pre,.md-raw,a')) return false;
     const before = node.data.slice(0, sel.anchorOffset);
+    if (this.applyLinkRule(node, before)) return true;
     const rules = [
       { re: /\*\*([^*\s](?:[^*]*[^*\s])?)\*\*$/, tag: 'strong', len: 2 },
       { re: /~~([^~\s](?:[^~]*[^~\s])?)~~$/, tag: 's', len: 2 },
@@ -842,6 +1177,46 @@ export class Editor {
     return false;
   }
 
+  /**
+   * 閉じ側の「)」「>」を打った時に、「[表示する文字](URL)」「<https://...>」「<name@example.com>」をリンクにする
+   * （mde の InlineStyleEditor.CheckInlineFormatTrigger と同じ。画像の「![...](...)」と、「\」でエスケープした「[」「<」は
+   * 変換しない）。リンクの要素は、読み込んだ時と同じになるよう renderInline で作る。
+   * @param {Text} a_node カーソルのある文字のノード
+   * @param {string} a_before a_node の、カーソルより前の文字
+   * @returns {boolean} 変換したか
+   */
+  applyLinkRule(a_node, a_before) {
+    const last = a_before.slice(-1);
+    if (')' !== last && '>' !== last) return false;
+    const patterns = ')' === last
+      ? [/\[[^[\]]+\]\((?:[^()]|\([^()]*\))+\)$/]
+      : [/<https?:\/\/[^\s<>]+>$/i, /<[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+>$/];
+    for (const re of patterns) {
+      const m = a_before.match(re);
+      if (!m) continue;
+      const start = a_before.length - m[0].length;
+      const prev = a_before[start - 1];
+      if ('!' === prev || '\\' === prev) return false;
+      const fragment = htmlToFragment(renderInline(m[0].replace(/\u200b/g, '')));
+      const link = fragment.firstChild;
+      if (1 !== fragment.childNodes.length || !link || 'A' !== link.nodeName) return false;
+      const sel = getSelection();
+      this.checkpoint('edit');
+      const after = a_node.data.slice(a_before.length);
+      a_node.data = a_before.slice(0, start);
+      // リンクの外側にカーソルを置くための目印（ゼロ幅の空白）。保存時には取り除く
+      const tail = document.createTextNode(`\u200b${after}`);
+      a_node.after(link, tail);
+      const range = document.createRange();
+      range.setStart(tail, 1);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    }
+    return false;
+  }
+
   /** Enter で新しい項目ができた時、チェックボックス付きの項目ならチェックボックスも付ける。 */
   afterNewParagraph() {
     const li = this.currentTextBlock();
@@ -860,6 +1235,14 @@ export class Editor {
    * @param {KeyboardEvent} e
    */
   onKeyDown(e) {
+    if (this.m_readOnly) {
+      // 読み取り専用：すべて選択だけ受け付ける（コピー・矢印キー等でのスクロールは、ブラウザ標準の動きのまま）
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && 'a' === e.key.toLowerCase()) {
+        e.preventDefault();
+        this.selectAll();
+      }
+      return;
+    }
     if (e.isComposing || 229 === e.keyCode) return;
     const key = e.key;
     // Ctrl+Shift+V：書式なしで貼り付け（貼り付け自体はブラウザの paste に任せ、onPaste で書式なしにする）
@@ -889,8 +1272,33 @@ export class Editor {
     }
     const block = this.currentTextBlock();
     if (!block) return;
-    // Enter の直前に書いたメールアドレスは、mailto のリンクにする（linkifyEmailBeforeCaret）
-    if ('Enter' === key && !e.ctrlKey && !e.altKey && this.linkifyEmailBeforeCaret(false)) this.changed();
+    if (('ArrowUp' === key || 'ArrowDown' === key) && !e.shiftKey && !e.altKey && !e.metaKey && ('TD' === block.tagName || 'TH' === block.tagName)) {
+      // 表のセルの中の上下キー：セルの中に複数の行がある時は、行の間を移る（ブラウザ標準の動き）。一番上・一番下の行では、
+      // 上・下のセルへ移る（ブラウザ標準では、同じ行の隣のセルへ移ってしまうため。mde と同じ）
+      const dir = 'ArrowUp' === key ? -1 : 1;
+      if (this.isCaretOnEdgeLine(block, dir)) {
+        e.preventDefault();
+        if (this.moveVertical(block, dir)) this.changed();
+      }
+      return;
+    }
+    if (('ArrowUp' === key || 'ArrowDown' === key) && !e.shiftKey && !e.altKey && !e.metaKey &&
+        this.enterTableVertically(block, 'ArrowUp' === key ? -1 : 1)) {
+      // 表の前後のブロックから、上下キーで表に入る（同じ横の位置のセルへ）
+      e.preventDefault();
+      return;
+    }
+    // リストの項目の中の表の右下の外（表の直後。項目の中）で Enter：次の項目を作る。Shift+Enter：項目の中で改行する
+    // （ブラウザ標準では何も起きないため。mde と同じ）
+    if ('Enter' === key && !e.ctrlKey && !e.altKey && 'LI' === block.tagName && this.enterAfterNestedTable(block, e.shiftKey)) {
+      e.preventDefault();
+      this.changed();
+      return;
+    }
+    // Enter の直前に書いたメールアドレス・URL は、リンクにする（linkifyEmailBeforeCaret・linkifyUrlBeforeCaret）
+    if ('Enter' === key && !e.ctrlKey && !e.altKey && (this.linkifyEmailBeforeCaret(false) || this.linkifyUrlBeforeCaret(false))) {
+      this.changed();
+    }
     if ('Enter' === key && !e.shiftKey) {
       if (this.onEnter(e, block)) this.changed();
     } else if ('Tab' === key) {
@@ -898,7 +1306,46 @@ export class Editor {
       if (this.onTab(block, e.shiftKey)) this.changed();
     } else if ('Backspace' === key) {
       if (this.onBackspace(e, block)) this.changed();
+    } else if ('Delete' === key) {
+      if (this.onDelete(e, block)) this.changed();
     }
+  }
+
+  /**
+   * カーソルがリストの項目の中の表の直後（表の右下の外）にある時の Enter。Shift+Enter は、項目の中で改行する（表の後ろに
+   * 段落を作る）。Enter は、次の項目を作る（項目の間の空行の数・チェックボックスは、今の項目に合わせる）。
+   * @param {HTMLElement} a_li カーソルのある項目
+   * @param {boolean} a_shift Shift+Enter か
+   * @returns {boolean} 処理したか（カーソルが表の直後でなければ何もせず false）
+   */
+  enterAfterNestedTable(a_li, a_shift) {
+    const sel = getSelection();
+    if (!sel.rangeCount || !sel.isCollapsed || sel.anchorNode !== a_li) return false;
+    // カーソルの前（空白だけの文字は除く）が表で、後ろが空（空白・改行・入れ子のリストだけ）か
+    const isBlankNode = (a_node) => (3 === a_node.nodeType ? '' === a_node.data.replace(/\u200b/g, '').trim() : 'BR' === a_node.nodeName);
+    let prev = a_li.childNodes[sel.anchorOffset - 1];
+    while (prev && 3 === prev.nodeType && isBlankNode(prev)) prev = prev.previousSibling;
+    if (!prev || 'TABLE' !== prev.nodeName) return false;
+    for (let n = a_li.childNodes[sel.anchorOffset]; n; n = n.nextSibling) {
+      if (!isBlankNode(n) && !/^(UL|OL)$/.test(n.nodeName)) return false;
+    }
+    this.checkpoint('edit');
+    if (a_shift) {
+      const p = document.createElement('p');
+      p.appendChild(document.createElement('br'));
+      prev.after(p);
+      this.placeCaretAtStart(p);
+      return true;
+    }
+    const li = document.createElement('li');
+    if (undefined !== a_li.dataset.blank) li.dataset.blank = a_li.dataset.blank;
+    if (a_li.classList.contains('task')) {
+      li.classList.add('task');
+      li.appendChild(createCheckbox(false));
+    }
+    a_li.after(li);
+    this.placeCaretAtStart(li);
+    return true;
   }
 
   /**
@@ -920,8 +1367,9 @@ export class Editor {
       return true;
     }
     if ('TD' === tag || 'TH' === tag) {
-      e.preventDefault(); // 表のセルの中では改行しない
-      return false;
+      // 表のセルで Enter：下のセルへ移る（mde と同じ。セルの中の改行は Shift+Enter）。最後の行では表の外へ出る
+      e.preventDefault();
+      return this.moveVertical(a_block, 1);
     }
     if ('LI' === tag && '' === this.ownText(a_block)) {
       // 空の項目で Enter：リストから抜ける（入れ子なら1段上に戻る）。チェックボックスの項目も同じ
@@ -1156,6 +1604,12 @@ export class Editor {
       this.mergeIntoPreviousItem(a_block);
       return true;
     }
+    if ('PRE' === a_block.tagName || a_block.classList.contains('md-raw')) {
+      // 文字のあるコードブロックの先頭で BackSpace：何もしない（ブラウザ標準では、コードの1行目が前の段落・引用等の
+      // 末尾へつながり、コードが本文に混ざっていた。mde と同じ）。空のコードブロックは、標準の動き（消える）のまま
+      if ('' !== a_block.textContent.replace(/\u200b/g, '').trim()) e.preventDefault();
+      return false;
+    }
     if (/^H[1-6]$/.test(a_block.tagName)) {
       // 見出しの先頭で BackSpace：通常の段落に戻す
       e.preventDefault();
@@ -1176,7 +1630,77 @@ export class Editor {
       this.placeCaretAtStart(a_block);
       return true;
     }
+    const prev = a_block.previousElementSibling;
+    const head = document.createRange();
+    head.setStart(a_block, 0);
+    head.setEnd(sel.anchorNode, sel.anchorOffset);
+    if (isMergeableBlock(a_block) && isMergeableBlock(prev) && !head.cloneContents().querySelector('img')) {
+      // 段落・見出しの先頭で BackSpace：前の段落・見出しの末尾につなげる（前のブロックの書式のまま。ブラウザ標準では、
+      // 元の見た目（見出しの文字の大きさ等）を保とうとして style 付きの要素で囲むため、見出しの中で文字の大きさが変わる）
+      e.preventDefault();
+      this.checkpoint('edit');
+      this.mergeBlocks(prev, a_block);
+      return true;
+    }
     return false;
+  }
+
+  /**
+   * Delete キー。段落・見出しの末尾で押した時に、次の段落・見出しをつなげる（BackSpace の mergeBlocks と同じ理由）。
+   * @param {KeyboardEvent} e
+   * @param {HTMLElement} a_block カーソルのある、文字を書く単位の要素
+   * @returns {boolean} 文書を変更したか
+   */
+  onDelete(e, a_block) {
+    const sel = getSelection();
+    if (!sel.isCollapsed || !isMergeableBlock(a_block)) return false;
+    const next = a_block.nextElementSibling;
+    if (!isMergeableBlock(next)) return false;
+    const rest = document.createRange();
+    rest.setStart(sel.anchorNode, sel.anchorOffset);
+    rest.setEnd(a_block, a_block.childNodes.length);
+    if ('' !== rest.toString().replace(/\u200b/g, '') || rest.cloneContents().querySelector('img,input')) return false;
+    e.preventDefault();
+    this.checkpoint('edit');
+    this.mergeBlocks(a_block, next);
+    return true;
+  }
+
+  /**
+   * a_second の中身を a_first の末尾につなげ、a_second を取り除く。カーソルはつなげた所に置く。
+   * @param {HTMLElement} a_first 前の段落・見出し
+   * @param {HTMLElement} a_second 後ろの段落・見出し
+   */
+  mergeBlocks(a_first, a_second) {
+    removePlaceholderBreak(a_first);
+    removePlaceholderBreak(a_second);
+    const offset = a_first.childNodes.length;
+    a_first.append(...a_second.childNodes);
+    a_second.remove();
+    // 中身が無くなった時は、カーソルを置けるよう <br> を置く
+    if (!a_first.firstChild) a_first.appendChild(document.createElement('br'));
+    const range = document.createRange();
+    range.setStart(a_first, Math.min(offset, a_first.childNodes.length));
+    range.collapse(true);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  /**
+   * カーソルのある段落等の中の、文字の要素に付いた style を取り除く（style だけの span は、中身を残して外す）。
+   * 文書の要素には style を使わない（表のセルの揃え方は、セル自身の style で、ここでは扱わない）。
+   */
+  removeInlineStyles() {
+    const block = this.currentTextBlock();
+    if (!block) return;
+    for (const el of [...block.querySelectorAll('[style]')]) {
+      if ('SPAN' === el.tagName && 1 === el.attributes.length) {
+        el.replaceWith(...el.childNodes);
+      } else {
+        el.removeAttribute('style');
+      }
+    }
   }
 
   /**
@@ -1245,6 +1769,22 @@ export class Editor {
   }
 
   /**
+   * 文書の中のリンクのクリックを、ブラウザ・ホストに処理させない。VS Code の Webview は、リンクのクリックを window で
+   * 受け取って、リンク先を（自分の画面のアドレスを基準にした URL で）ブラウザで開いてしまう（ファイルへのリンクでは、
+   * ブラウザに「このサイトにアクセスできません」と表示され、http のリンクは2回開かれる）。リンクは onClick で開くので、
+   * クリックをここで止めて window まで届かないようにする（ダブルクリック・Shift+クリック等、開かない時も止める）。
+   * @param {MouseEvent} e
+   * @returns {HTMLAnchorElement|null} クリックしたリンク（文書の中のリンクでなければ null）
+   */
+  stopLinkNavigation(e) {
+    const link = e.target.closest && e.target.closest('a[href]');
+    if (!link || !this.m_root.contains(link)) return null;
+    e.preventDefault();
+    e.stopPropagation();
+    return link;
+  }
+
+  /**
    * クリック。リンクを開く、チェックボックスの切り替えを記録する。
    * @param {MouseEvent} e
    */
@@ -1252,16 +1792,19 @@ export class Editor {
     // リンクをクリックしたら開く（Ctrl は不要。Ctrl+クリックでも開く）。ドラッグで文字を選択した時、
     // ダブルクリック（単語の選択）、Shift+クリック（選択範囲を広げる）では開かない。
     // リンクの文字を編集する時は、矢印キーでカーソルを移動する
-    const link = e.target.closest && e.target.closest('a[href]');
+    const link = this.stopLinkNavigation(e);
     const down = this.m_mouseDown;
     const notDragged = down && Math.abs(e.clientX - down.x) < 5 && Math.abs(e.clientY - down.y) < 5;
-    if (link && this.m_root.contains(link) && !e.shiftKey && 1 === e.detail && notDragged) {
-      e.preventDefault();
-      // 文中にそのまま書いたメールアドレスのリンク（data-bare）は、書き直されていても今の文字で開く
-      this.m_handlers.onOpenLink(link.dataset.bare ? `mailto:${link.textContent.trim()}` : link.getAttribute('href'));
+    if (link && !e.shiftKey && 1 === e.detail && notDragged) {
+      // 文中にそのまま書いたメールアドレス・URL のリンク（data-bare）は、書き直されていても今の文字で開く
+      this.m_handlers.onOpenLink(linkTarget(link));
       return;
     }
     const box = e.target;
+    if ('INPUT' === box.tagName && 'checkbox' === box.type && this.m_readOnly) {
+      e.preventDefault(); // 読み取り専用：チェックを切り替えない
+      return;
+    }
     if ('INPUT' === box.tagName && 'checkbox' === box.type) {
       // チェックボックスの切り替え（変更として記録されるよう、属性にも反映する）
       this.checkpoint('edit');
@@ -1282,47 +1825,70 @@ export class Editor {
     e.preventDefault();
     const sel = getSelection();
     const hasSelection = sel.rangeCount > 0 && !sel.isCollapsed && this.m_root.contains(sel.anchorNode);
-    const items = [];
+    // 「ページトップに戻る」は一番上（mde と同じ）
+    const items = [{ label: t('ページトップに戻る'), run: () => this.m_handlers.onPageTop() }, null];
     if ('IMG' === e.target.tagName) {
       const src = imageSource(e.target);
-      items.push({ label: '画像を開く', run: () => this.m_handlers.onOpenImage(src) }, null);
+      items.push({ label: t('画像を開く'), run: () => this.m_handlers.onOpenImage(src) });
+      // 画像のサイズ（元の画像の大きさに対する割合。100% は大きさの指定を外す）
+      if (!this.m_readOnly) items.push(this.imageSizeMenuItem(e.target));
+      items.push(null);
+    }
+    const linkItem = this.linkMenuItem(e.target);
+    if (this.m_readOnly) {
+      // 読み取り専用（ヘルプ）：編集しない項目だけ（リンクは、開く・URLをコピーだけ）
+      items.push(
+        { label: t('コピー'), key: 'Ctrl+C', disabled: !hasSelection, run: () => document.execCommand('copy') },
+        { label: t('Excel用にコピー'), disabled: !hasSelection, run: () => this.copyForExcel() },
+        null,
+        ...(linkItem ? [linkItem, null] : []),
+        { label: t('すべて選択'), key: 'Ctrl+A', run: () => this.selectAll() },
+        null,
+        { label: t('ソースモードに切り替え'), run: () => this.m_handlers.onToggleSource() });
+      showMenu(e.clientX, e.clientY, items, (a_item) => a_item.run());
+      return;
     }
     items.push(
-      { label: '切り取り', key: 'Ctrl+X', disabled: !hasSelection, run: () => document.execCommand('cut') },
-      { label: 'コピー', key: 'Ctrl+C', disabled: !hasSelection, run: () => document.execCommand('copy') },
-      { label: 'Excel用にコピー', disabled: !hasSelection, run: () => this.copyForExcel() },
-      { label: '貼り付け', key: 'Ctrl+V', run: () => this.pasteFromClipboard(false) },
-      { label: '書式なしで貼り付け', key: 'Ctrl+Shift+V', run: () => this.pasteFromClipboard(true) },
+      { label: t('切り取り'), key: 'Ctrl+X', disabled: !hasSelection, run: () => document.execCommand('cut') },
+      { label: t('コピー'), key: 'Ctrl+C', disabled: !hasSelection, run: () => document.execCommand('copy') },
+      { label: t('Excel用にコピー'), disabled: !hasSelection, run: () => this.copyForExcel() },
+      { label: t('貼り付け'), key: 'Ctrl+V', run: () => this.pasteFromClipboard(false) },
+      { label: t('書式なしで貼り付け'), key: 'Ctrl+Shift+V', run: () => this.pasteFromClipboard(true) },
       null,
     );
     for (const name of Object.keys(FORMATS)) {
       const state = this.formatState(name);
-      items.push({ label: FORMATS[name].label, key: FORMATS[name].key, checked: state.active, disabled: !state.enabled,
+      items.push({ label: t(FORMATS[name].label), key: FORMATS[name].key, checked: state.active, disabled: !state.enabled,
         run: () => this.applyFormat(name) });
     }
     // リンクにする（mde と同じ。URL を入力するダイアログはホスト側で出す）。選んだ範囲は、URL が届くまで覚えておく
     const linkRange = this.linkableRange();
-    items.push({ label: 'リンクにする…', disabled: !linkRange, run: () => this.m_handlers.onMakeLink(linkRange) });
+    items.push({ label: t('リンクにする…'), disabled: !linkRange, run: () => this.m_handlers.onMakeLink(linkRange) });
     const cell = e.target.closest && e.target.closest('td,th');
     if (!cell || !this.m_root.contains(cell)) {
       // 見出し・表を挿入（mde と同じ。表のセルの上では出さない）。対象は右クリックした段落
       const block = this.contextBlock(e.target);
       const heading = this.headingTarget(block);
       items.push(null);
+      // リンクの上：リンクを開く・URLをコピー・リンクを編集…・リンクを解除（mde と同じ）
+      if (linkItem) items.push(linkItem);
       if (heading) {
         const level = /^H[1-6]$/.test(heading.tagName) ? Number(heading.tagName[1]) : 0;
         items.push({
-          label: level ? `見出し${level}` : '見出し',
+          label: level ? t('見出し{0}', level) : t('見出し'),
           submenu: [0, 1, 2, 3, 4, 5, 6].map((n) => ({
-            label: n ? `${'#'.repeat(n)} 見出し${n}` : '本文（見出しなし）',
+            label: n ? t('{0} 見出し{1}', '#'.repeat(n), n) : t('本文（見出しなし）'),
             checked: n === level,
             run: () => this.setHeadingLevel(heading, n),
           })),
         });
       }
-      items.push({ label: '表を挿入…', run: () => this.m_handlers.onInsertTable(this.topLevelBlock(block)) });
+      // 挿入する位置は、メニューを開いた時に決めておく（リストの項目の中では、項目の中に入れる。tableInsertAnchor）
+      const tableAnchor = this.tableInsertAnchor(block);
+      items.push({ label: t('表を挿入…'), run: () => this.m_handlers.onInsertTable(tableAnchor) });
     }
     if (cell && this.m_root.contains(cell)) {
+      if (linkItem) items.push(null, linkItem);
       const isHeader = 'TH' === cell.tagName;
       const table = (a_run) => () => {
         this.checkpoint('edit');
@@ -1331,23 +1897,116 @@ export class Editor {
       };
       items.push(
         null,
-        { label: '上に行を挿入', disabled: isHeader, run: table(() => this.insertRow(cell, false)) },
-        { label: '下に行を挿入', key: 'Ctrl+Enter', run: table(() => this.insertRow(cell, true)) },
-        { label: '行を削除', disabled: isHeader, run: table(() => this.deleteRow(cell)) },
+        { label: t('上に行を挿入'), disabled: isHeader, run: table(() => this.insertRow(cell, false)) },
+        { label: t('下に行を挿入'), key: 'Ctrl+Enter', run: table(() => this.insertRow(cell, true)) },
+        { label: t('行を削除'), disabled: isHeader, run: table(() => this.deleteRow(cell)) },
         null,
-        { label: '左に列を挿入', run: table(() => this.insertColumn(cell, false)) },
-        { label: '右に列を挿入', run: table(() => this.insertColumn(cell, true)) },
-        { label: '列を削除', run: table(() => this.deleteColumn(cell)) },
+        { label: t('左に列を挿入'), run: table(() => this.insertColumn(cell, false)) },
+        { label: t('右に列を挿入'), run: table(() => this.insertColumn(cell, true)) },
+        { label: t('列を削除'), run: table(() => this.deleteColumn(cell)) },
         null,
-        { label: '表をコピー', run: () => writeClipboard(buildTableCopy(cell.closest('table'), this.m_handlers.imageFileUrl)) },
-        { label: '表を削除', run: table(() => this.deleteTable(cell)) },
+        { label: t('表をコピー'), run: () => writeClipboard(buildTableCopy(cell.closest('table'), this.m_handlers.imageFileUrl)) },
+        { label: t('表を削除'), run: table(() => this.deleteTable(cell)) },
       );
     }
-    items.push(null, { label: 'すべて選択', key: 'Ctrl+A', run: () => this.selectAll() });
-    items.push(null,
-      { label: 'ページトップに戻る', run: () => this.m_handlers.onPageTop() },
-      { label: 'ソースモードに切り替え', run: () => this.m_handlers.onToggleSource() });
+    items.push(null, { label: t('すべて選択'), key: 'Ctrl+A', run: () => this.selectAll() });
+    items.push(null, { label: t('ソースモードに切り替え'), run: () => this.m_handlers.onToggleSource() });
+    if (this.m_handlers.onOpenHelp) items.push(null, { label: t('ヘルプを開く'), run: () => this.m_handlers.onOpenHelp() });
     showMenu(e.clientX, e.clientY, items, (a_item) => a_item.run());
+  }
+
+  /**
+   * 右クリックした画像の「画像のサイズ」のサブメニュー（元の画像の大きさに対する割合）。
+   * 今の大きさに当たる倍率に ✓ を付ける。画像を読み込めていない（元の大きさが分からない）時は使えない。
+   * @param {HTMLImageElement} a_img 右クリックした画像
+   * @returns {object} メニューの項目
+   */
+  imageSizeMenuItem(a_img) {
+    const natural = a_img.naturalWidth;
+    const current = natural ? imageDisplayWidth(a_img) : 0;
+    return {
+      label: t('画像のサイズ'),
+      disabled: !natural,
+      submenu: IMAGE_SIZE_PERCENTS.map((p) => ({
+        label: 100 === p ? t('{0}%（元のサイズ）', p) : `${p}%`,
+        checked: Math.abs(current - natural * p / 100) <= 1,
+        run: () => this.resizeImage(a_img, p),
+      })),
+    };
+  }
+
+  /**
+   * 画像の大きさを、元の画像の大きさに対する割合で変える（右クリックの「画像のサイズ」）。保存すると、大きさは width 属性で
+   * 書かれる（imageMarkupWithWidth）。100% は大きさの指定を外し、他に指定が無ければ「![文字](参照先)」の形に戻す。
+   * @param {HTMLImageElement} a_img 画像
+   * @param {number} a_percent 割合（%）
+   */
+  resizeImage(a_img, a_percent) {
+    if (!this.m_root.contains(a_img) || !a_img.naturalWidth) return;
+    const width = 100 === a_percent ? 0 : Math.max(1, Math.round(a_img.naturalWidth * a_percent / 100));
+    const tag = imageMarkupWithWidth(a_img, width);
+    this.checkpoint('edit');
+    if (null === tag) {
+      // 「![文字](参照先)」の形に戻す：大きさの指定を外すだけ（参照先・文字・タイトルはそのまま）
+      for (const name of ['width', 'height', 'style', 'data-html']) a_img.removeAttribute(name);
+    } else {
+      // 開いた時と同じ形の img 要素を作って置き換える（表示に使う属性は renderInline と同じ）
+      const tpl = document.createElement('template');
+      tpl.innerHTML = renderInline(tag);
+      const img = tpl.content.querySelector('img');
+      if (img) a_img.replaceWith(img);
+    }
+    this.changed();
+  }
+
+  /**
+   * 右クリックしたリンクの「リンク」のサブメニュー（mde と同じ：リンクを開く・URLをコピー・リンクを編集…・リンクを解除。
+   * 読み取り専用の時は、開く・URLをコピーだけ）。
+   * @param {Element} a_target 右クリックした要素
+   * @returns {object|null} メニューの項目（リンクの上でなければ null）
+   */
+  linkMenuItem(a_target) {
+    const link = a_target.closest && a_target.closest('a[href]');
+    if (!link || !this.m_root.contains(link)) return null;
+    // 文中にそのまま書いたメールアドレス・URL のリンク（data-bare）は、今の文字のアドレス（クリックで開く時と同じ）
+    const url = linkTarget(link);
+    const submenu = [
+      { label: t('リンクを開く'), run: () => this.m_handlers.onOpenLink(url) },
+      { label: t('URLをコピー'), run: () => writeClipboard({ text: url }) },
+    ];
+    if (!this.m_readOnly) {
+      submenu.push(
+        { label: t('リンクを編集…'), run: () => this.m_handlers.onEditLink(link) },
+        { label: t('リンクを解除'), run: () => this.removeLink(link) },
+      );
+    }
+    return { label: t('リンク'), submenu };
+  }
+
+  /**
+   * リンクのリンク先を変える（右クリックの「リンクを編集…」。mde と同じく、リンクの文字はそのままで、保存すると
+   * 「[文字](URL)」の形になる。<https://...> の形・文中にそのまま書いたメールアドレスも同じ）。
+   * @param {HTMLAnchorElement} a_link リンク
+   * @param {string} a_url 新しいリンク先
+   */
+  editLink(a_link, a_url) {
+    if (!this.m_root.contains(a_link)) return;
+    this.checkpoint('edit');
+    a_link.setAttribute('href', a_url);
+    delete a_link.dataset.auto;
+    delete a_link.dataset.bare;
+    this.changed();
+  }
+
+  /**
+   * リンクを解除して、普通の文字に戻す（右クリックの「リンクを解除」。中の太字等の書式はそのまま）。
+   * @param {HTMLAnchorElement} a_link リンク
+   */
+  removeLink(a_link) {
+    if (!this.m_root.contains(a_link)) return;
+    this.checkpoint('edit');
+    a_link.replaceWith(...a_link.childNodes);
+    this.changed();
   }
 
   /**
@@ -1427,6 +2086,26 @@ export class Editor {
   }
 
   /**
+   * 「表を挿入…」で表を置く位置（insertTable の a_anchor）。リストの項目の中では、その項目と、項目の中でカーソルのある
+   * 部分（項目の直下の子のノード）の組。それ以外は、a_block を含む最上位のブロック（topLevelBlock）。
+   * @param {HTMLElement|null} a_block 右クリックした、文字を書く単位の要素
+   * @returns {HTMLElement|{li:HTMLElement, node:(Node|null)}|null}
+   */
+  tableInsertAnchor(a_block) {
+    const li = a_block && a_block.closest ? a_block.closest('li') : null;
+    if (!li || !this.m_root.contains(li) || /^(TD|TH)$/.test(a_block.tagName)) return this.topLevelBlock(a_block);
+    let node = null;
+    const sel = getSelection();
+    if (sel.rangeCount && li.contains(sel.anchorNode)) {
+      node = sel.anchorNode === li ? (li.childNodes[sel.anchorOffset - 1] || li.childNodes[sel.anchorOffset] || null) : sel.anchorNode;
+    } else if (a_block !== li) {
+      node = a_block;
+    }
+    while (node && node.parentNode !== li) node = node.parentNode;
+    return { li, node };
+  }
+
+  /**
    * 右クリックのメニューの「見出し」：段落・見出しの見出しのレベルを変える（0 は本文。mde と同じ）。
    * カーソルがその要素の中にあれば、同じ文字の位置に戻す。
    * @param {HTMLElement} a_block 段落・見出し（headingTarget）
@@ -1472,9 +2151,18 @@ export class Editor {
         for (let c = 0; c < a_cols; c++) tr.appendChild(this.newCell(table, -1, false));
       }
     }
-    const anchor = a_anchor && a_anchor.parentNode === this.m_root ? a_anchor : null;
     const isEmptyParagraph = (a_el) => 'P' === a_el.tagName && '' === a_el.textContent.replace(/\u200b/g, '').trim()
       && !a_el.querySelector('img');
+    if (a_anchor && a_anchor.li && a_anchor.li.isConnected && this.m_root.contains(a_anchor.li)) {
+      // リストの項目の中：カーソルのあった部分の後ろ（文字の部分なら、その行の続きの終わり）に、項目の中の表として置く
+      this.insertTableIntoListItem(a_anchor.li, a_anchor.node, table, isEmptyParagraph);
+      this.ensureTrailingParagraph();
+      this.focus();
+      this.placeCaretAtStart(head.cells[0]);
+      this.changed();
+      return;
+    }
+    const anchor = a_anchor && a_anchor.parentNode === this.m_root ? a_anchor : null;
     if (anchor && isEmptyParagraph(anchor)) anchor.replaceWith(table);
     else if (anchor) anchor.after(table);
     else this.m_root.appendChild(table);
@@ -1487,6 +2175,35 @@ export class Editor {
     this.focus();
     this.placeCaretAtStart(head.cells[0]);
     this.changed();
+  }
+
+  /**
+   * 表をリストの項目の中に置く（insertTable）。a_node が段落等のブロックならその後ろ（空の段落なら置き換える）、文字の部分
+   * なら、その文字の続き（次のブロックの前まで）の後ろに置く。表の直前の、文字の後ろの改行（Shift+Enter の <br>）は除く。
+   * @param {HTMLElement} a_li 項目
+   * @param {Node|null} a_node 項目の直下の子のノードのうち、カーソルのあった部分（無ければ項目の文字の部分）
+   * @param {HTMLTableElement} a_table 置く表
+   * @param {(a_el: HTMLElement) => boolean} a_isEmptyParagraph 空の段落か
+   */
+  insertTableIntoListItem(a_li, a_node, a_table, a_isEmptyParagraph) {
+    const isBlockEl = (a_n) => !!a_n && 1 === a_n.nodeType && /^(UL|OL|P|PRE|BLOCKQUOTE|TABLE|DIV|HR|H[1-6])$/.test(a_n.nodeName);
+    const node = a_node && a_node.parentNode === a_li ? a_node : null;
+    if (isBlockEl(node) && !/^(UL|OL)$/.test(node.nodeName)) {
+      if (a_isEmptyParagraph(node)) node.replaceWith(a_table);
+      else node.after(a_table);
+      return;
+    }
+    let ref = node && !isBlockEl(node) ? node : a_li.firstChild;
+    while (ref && !isBlockEl(ref)) ref = ref.nextSibling;
+    let before = ref ? ref.previousSibling : a_li.lastChild;
+    while (before && before.previousSibling &&
+           ('BR' === before.nodeName || (3 === before.nodeType && '' === before.data.replace(/\u200b/g, '').trim()))) {
+      const prev = before.previousSibling;
+      before.remove();
+      before = prev;
+    }
+    if (ref) ref.before(a_table);
+    else a_li.appendChild(a_table);
   }
 
   /** 文書全体を選択する。 */
@@ -1519,6 +2236,11 @@ export class Editor {
     if (format.command) {
       // インラインコードの中の文字は太字等にできない（Markdown ではコードの中の書式は書けないため）
       if (anchor.closest('code') || focus.closest('code')) return { enabled: false, active: false };
+      // 下線：リンクの下線（見た目だけの下線）を、下線の書式とみなさない（<u> の中かどうかで決める）
+      if ('underline' === format.command) {
+        const own = anchor.closest('u');
+        return { enabled: true, active: !!own && this.m_root.contains(own) };
+      }
       return { enabled: true, active: document.queryCommandState(format.command) };
     }
     const own = anchor.closest(format.tag);
@@ -1702,6 +2424,10 @@ export class Editor {
    * @param {ClipboardEvent} e
    */
   onPaste(e) {
+    if (this.m_readOnly) {
+      e.preventDefault();
+      return;
+    }
     const data = e.clipboardData;
     if (!data) return;
     e.preventDefault();
@@ -1830,6 +2556,10 @@ export class Editor {
    * @param {boolean} a_cut 切り取りか（コピーした後に、選んだ範囲を消す）
    */
   onCopy(e, a_cut) {
+    if (a_cut && this.m_readOnly) {
+      e.preventDefault(); // 読み取り専用：切り取らない
+      return;
+    }
     const sel = getSelection();
     if (!e.clipboardData || !sel.rangeCount || sel.isCollapsed || !this.m_root.contains(sel.anchorNode)) return;
     e.preventDefault();
@@ -1871,7 +2601,7 @@ export class Editor {
         if (!image && type) image = new File([await item.getType(type)], 'image.png', { type });
       }
     } catch (err) {
-      this.m_handlers.onError('クリップボードを読み取れませんでした。Ctrl+V で貼り付けてください。');
+      this.m_handlers.onError(t('クリップボードを読み取れませんでした。Ctrl+V で貼り付けてください。'));
       return;
     }
     this.focus();
@@ -1948,6 +2678,18 @@ export class Editor {
     if (!sel.rangeCount) return false;
     const range = sel.getRangeAt(0);
 
+    if ('LI' === tag && 1 === blocks.length && 'table' === blocks[0].type) {
+      // リストの項目の中に表を貼る：項目の中の表として、カーソルのある行の後ろに置く（mde と同じ。insertTableIntoListItem）
+      const table = htmlToNodes(renderBlock(blocks[0]))[0];
+      range.deleteContents();
+      let node = range.startContainer;
+      if (node === a_block) node = a_block.childNodes[range.startOffset - 1] || a_block.childNodes[range.startOffset] || null;
+      while (node && node.parentNode !== a_block) node = node.parentNode;
+      this.insertTableIntoListItem(a_block, node, table, (a_el) => 'P' === a_el.tagName && isEmptyBlock(a_el));
+      this.ensureTrailingParagraph();
+      placeCaretAtEnd(table);
+      return true;
+    }
     if ('LI' === tag) {
       // リストの項目の中にリストを貼る：項目として今の項目の後ろに加える（今の項目が空なら置き換える）
       if (1 !== blocks.length || 'list' !== blocks[0].type) return false;
@@ -1975,7 +2717,19 @@ export class Editor {
       a_block.append(htmlToFragment(renderInline(isHeading ? blocks[0].text.replace(/\n/g, ' ') : blocks[0].text)));
       rest = blocks.slice(1);
     }
-    const nodes = rest.flatMap((b) => htmlToNodes(renderBlock(b)));
+    // ブロックの間の空行が3つ以上ある時は、ファイルを開いた時と同じく空の段落を置く（load・gapLineCount）
+    const nodes = rest.flatMap((b) => {
+      const index = blocks.indexOf(b);
+      const gaps = [];
+      if (index > 0) {
+        for (let n = gapLineCount(blankLinesIn(a_text.slice(blocks[index - 1].end, b.start))); n > 0; n--) {
+          const p = document.createElement('p');
+          p.append(document.createElement('br'));
+          gaps.push(p);
+        }
+      }
+      return [...gaps, ...htmlToNodes(renderBlock(b))];
+    });
     a_block.after(...nodes);
     // 今の段落が空のまま残った場合（空の行に見出し等を貼った場合）は取り除く
     let last = nodes.length ? nodes[nodes.length - 1] : a_block;
@@ -2081,12 +2835,98 @@ function isEmptyBlock(a_el) {
 }
 
 /**
+ * BackSpace・Delete で、自前でつなげる段落・見出しか（最上位・引用の中の段落と、見出し。コードブロック・解釈できない
+ * 部分は除く。前後の両方がこれに当たる時だけつなげる）。
+ * @param {Element|null} a_el 要素
+ * @returns {boolean}
+ */
+function isMergeableBlock(a_el) {
+  return !!a_el && /^(P|H[1-6])$/.test(a_el.tagName) && !a_el.classList.contains('md-raw');
+}
+
+/**
  * 空の行を表示するためにブラウザが置いた、最後の <br> を取り除く（文字を書き足す前に使う）。
  * @param {HTMLElement} a_el 段落・見出し等
  */
 function removePlaceholderBreak(a_el) {
   const last = a_el.lastChild;
   if (last && 'BR' === last.nodeName && !last.dataset.soft) last.remove();
+}
+
+/**
+ * カーソル（つぶれた範囲）の位置の四角形（幅 0。上下キーで、今の行・横の位置を知るために使う）。
+ * つぶれた範囲の四角形は、行の境目（改行の直後等）や要素の終わりでは取れない・前の行になることがあるため、
+ * 隣の1文字の四角形から作る（後ろの文字があればその左端、無ければ前の文字の右端）。
+ * @param {Range} a_range つぶれた範囲
+ * @returns {DOMRect|null} 取れなければ null
+ */
+function caretRect(a_range) {
+  const node = a_range.startContainer;
+  const offset = a_range.startOffset;
+  const charRect = (a_text, a_index, a_right) => {
+    const r = document.createRange();
+    r.setStart(a_text, a_index);
+    r.setEnd(a_text, a_index + 1);
+    const rects = r.getClientRects();
+    const rc = rects[a_right ? rects.length - 1 : 0];
+    return rc ? new DOMRect(a_right ? rc.right : rc.left, rc.top, 0, rc.height) : null;
+  };
+  const boxRect = (a_el, a_right) => {
+    const rc = a_el.getBoundingClientRect();
+    return rc.width || rc.height ? new DOMRect(a_right ? rc.right : rc.left, rc.top, 0, Math.min(rc.height, 24)) : null;
+  };
+  if (3 === node.nodeType) {
+    if (offset < node.length) return charRect(node, offset, false);
+    if (offset > 0) return charRect(node, offset - 1, true);
+  } else {
+    const next = node.childNodes[offset];
+    const prev = node.childNodes[offset - 1];
+    if (next && 3 === next.nodeType && next.length) return charRect(next, 0, false);
+    if (prev && 3 === prev.nodeType && prev.length) return charRect(prev, prev.length - 1, true);
+    if (next && 1 === next.nodeType) return boxRect(next, false);
+    if (prev && 1 === prev.nodeType && 'BR' !== prev.nodeName) return boxRect(prev, true);
+  }
+  const rects = a_range.getClientRects();
+  if (rects.length) return rects[0];
+  const el = 3 === node.nodeType ? node.parentElement : node;
+  return el ? boxRect(el, false) : null;
+}
+
+/**
+ * カーソルのある文字のノードと、同じ親の中で隣り合う文字のノードを、1つのノードにまとめる（カーソルの位置は保つ）。
+ * 見た目は変わらない。
+ */
+function mergeAdjacentTextAtCaret() {
+  const sel = getSelection();
+  const node = sel.anchorNode;
+  if (!node || 3 !== node.nodeType) return;
+  let offset = sel.anchorOffset;
+  let first = node;
+  while (first.previousSibling && 3 === first.previousSibling.nodeType) {
+    first = first.previousSibling;
+    offset += first.data.length;
+  }
+  if (first === node && !(node.nextSibling && 3 === node.nextSibling.nodeType)) return;
+  let text = '';
+  for (let n = first; n && 3 === n.nodeType; n = n.nextSibling) text += n.data;
+  while (first.nextSibling && 3 === first.nextSibling.nodeType) first.nextSibling.remove();
+  first.data = text;
+  const range = document.createRange();
+  range.setStart(first, offset);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/**
+ * 要素（表のセル・段落等）の中身の行の四角形（行ごと・文字のかたまりごと）。中身が無ければ空の配列。
+ * @param {HTMLElement} a_el 要素
+ * @returns {DOMRect[]}
+ */
+function lineRects(a_el) {
+  const range = document.createRange();
+  range.selectNodeContents(a_el);
+  return [...range.getClientRects()].filter((r) => r.height > 0);
 }
 
 /**

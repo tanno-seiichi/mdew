@@ -36,6 +36,25 @@ namespace mdew
         /// <summary>テーマ（メニュー「表示」→「テーマ」。system：Windows の設定に合わせる、light：ライト、dark：ダーク。Theme.cs）。</summary>
         public string Theme { get; set; } = "system";
 
+        /// <summary>画面の文字の言語（メニュー「表示」→「言語」。ja：日本語、en：英語。Loc.cs・web\js\i18n.js）。</summary>
+        public string UiLanguage { get; set; }
+
+        /// <summary>ユーザーがメニュー「表示」→「言語」で言語を選んだか（選んでいない時は、Windows の表示言語にする）。</summary>
+        public bool UiLanguageSelectedFlg { get; set; }
+
+        /// <summary>
+        /// 画面の文字を英語にするか（言語を選んでいれば、その言語。選んでいなければ Windows の表示言語。Loc.IsEnglishByDefault）。
+        /// </summary>
+        /// <returns>英語にするなら true。</returns>
+        public bool IsEnglishLanguage()
+        {
+            if (UiLanguageSelectedFlg && ("en" == UiLanguage || "ja" == UiLanguage))
+            {
+                return "en" == UiLanguage;
+            }
+            return Loc.IsEnglishByDefault();
+        }
+
         /// <summary>設定ファイルのパス。</summary>
         private static readonly string s_path = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Program.AssemblyName, "settings.json");

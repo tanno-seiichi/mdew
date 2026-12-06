@@ -123,6 +123,11 @@ namespace mdew
                     {
                         Theme.SetMode(latest.Theme);
                     }
+                    // ほかのウィンドウ（別のプロセス）で言語を変えた時も合わせる
+                    if (latest.IsEnglishLanguage() != Loc.IsEnglish)
+                    {
+                        ApplyLanguage(latest.IsEnglishLanguage());
+                    }
                 }
                 // キーボードの入力先を WebView2 に戻す。バージョン情報等のダイアログを閉じた後、入力先が WebView2 に戻らず、
                 // Alt+F 等のメニューのショートカットやメニューの外の文字入力が効かないことがあるため（メニューを開いている間は除く）
@@ -261,10 +266,10 @@ namespace mdew
             core.AddWebResourceRequestedFilter($"https://{DOC_HOST}/*", CoreWebView2WebResourceContext.All);
             core.AddWebResourceRequestedFilter($"https://{TMP_HOST}/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += ServeDocumentResource;
-            // タイトルバー：HTML 側のタイトル（「* ファイル名」）の後ろに、アプリ名とバージョンを付ける
+            // タイトルバー：HTML 側のタイトル（「* ファイル名」）の後ろに、アプリ名とバージョンを付ける（UpdateWindowTitle）
             core.DocumentTitleChanged += (s, e) =>
             {
-                Title = $"{core.DocumentTitle} - {Program.AppName} v{Program.Version}";
+                UpdateWindowTitle();
                 // 起動時引数のファイルを表示し終えた（画面側は、文書を表示した後にタイトルを変える。main.js の load）
                 if (m_startupLoadPending)
                 {
@@ -397,6 +402,30 @@ namespace mdew
             }
         }
 
+        /// <summary>
+        /// タイトルバーの文字を作り直す（mde と同じ）。HTML 側のタイトル（「* ファイル名」）の後ろにアプリ名とバージョンを付け、
+        /// フォルダを開いている時（「フォルダを開く...」・最近使ったフォルダ・エクスプローラーの「mdewで開く」）は、前に
+        /// 「[フォルダ名]」を付ける（例：「[Desktop] Sample.md - mdew v0.1.7.0」）。フォルダを開いていて、ファイルを開いていない
+        /// （新規の文書で、編集もしていない）時は「[フォルダ名] - mdew v0.1.7.0」。
+        /// </summary>
+        private void UpdateWindowTitle()
+        {
+            string app = $"{Program.AppName} v{Program.Version}";
+            string document = m_webView.CoreWebView2?.DocumentTitle ?? "";
+            if (string.IsNullOrEmpty(m_folderName))
+            {
+                Title = $"{document} - {app}";
+            }
+            else if (null == m_currentPath && !m_isDirty)
+            {
+                Title = $"[{m_folderName}] - {app}";
+            }
+            else
+            {
+                Title = $"[{m_folderName}] {document} - {app}";
+            }
+        }
+
         /// <summary>配色（Theme.cs）が変わった時：背景と、画面側の配色を合わせ直す。</summary>
         private void OnThemeChanged()
         {
@@ -441,7 +470,7 @@ namespace mdew
                 catch (Exception ex)
                 {
                     ErrorLog.Write("HTML 側からのメッセージの処理中にエラー", ex);
-                    Post(new { cmd = "error", message = $"処理中にエラーが発生しました。\n{ex.Message}" });
+                    Post(new { cmd = "error", message = Loc.T($"処理中にエラーが発生しました。\n{ex.Message}", $"An error occurred.\n{ex.Message}") });
                 }
             }));
         }
@@ -462,7 +491,8 @@ namespace mdew
                     Post(Theme.CreateMessage());
                     // 画面側の設定（Debug ビルドの時は、ステータスバーに停止・入力遅延の回数を表示する）
                     // 貼り付けた画像の一時フォルダ（他のアプリへコピーする時に、画像のファイルの場所にする）
-                    Post(new { cmd = "init", debug = Program.IsDebugBuild, tempDir = m_tempImageDir });
+                    // 画面の文字の言語（メニュー「表示」→「言語」。Loc.cs・web\js\i18n.js）
+                    Post(new { cmd = "init", debug = Program.IsDebugBuild, tempDir = m_tempImageDir, language = Loc.IsEnglish ? "en" : "ja" });
                     PostRecentFiles(AppSettings.Load());
                     OpenStartupPath();
                     if (!m_startupLoadPending)
@@ -493,7 +523,8 @@ namespace mdew
                 case "open":
                     var ofd = new OpenFileDialog
                     {
-                        Filter = "Markdown ファイル (*.md;*.markdown)|*.md;*.markdown|すべてのファイル (*.*)|*.*",
+                        Filter = Loc.T("Markdown ファイル (*.md;*.markdown)|*.md;*.markdown|すべてのファイル (*.*)|*.*",
+                            "Markdown Files (*.md;*.markdown)|*.md;*.markdown|All Files (*.*)|*.*"),
                     };
                     if (true == ofd.ShowDialog(this))
                     {
@@ -523,6 +554,8 @@ namespace mdew
                     break;
                 case "dirty":
                     m_isDirty = root.GetProperty("value").GetBoolean();
+                    // フォルダを開いていて、ファイルを開いていない時は、編集したかどうかでタイトルバーの形が変わる（UpdateWindowTitle）
+                    UpdateWindowTitle();
                     break;
                 case "newWindow":
                     OpenNewWindow();
@@ -592,8 +625,21 @@ namespace mdew
                     ShowTableSizeDialog();
                     break;
                 case "linkDialog":
-                    // 右クリックのメニュー「リンクにする…」
-                    ShowLinkDialog();
+                    // 右クリックのメニュー「リンクにする…」「リンク」→「リンクを編集…」（value：今のリンク先）
+                    ShowLinkDialog(root.TryGetProperty("value", out JsonElement linkValue) && JsonValueKind.String == linkValue.ValueKind
+                        ? linkValue.GetString() : "");
+                    break;
+                case "setLanguage":
+                    // メニュー「表示」→「言語」：選んだ言語を保存して、ダイアログ・画面側に反映する（ほかのウィンドウは、
+                    // 手前に来た時に合わせる。Activated）
+                    {
+                        bool englishFlg = "en" == root.GetProperty("lang").GetString();
+                        AppSettings languageSettings = AppSettings.Load();
+                        languageSettings.UiLanguage = englishFlg ? "en" : "ja";
+                        languageSettings.UiLanguageSelectedFlg = true;
+                        languageSettings.Save();
+                        ApplyLanguage(englishFlg);
+                    }
                     break;
                 case "copyHtml":
                     CopyHtml(root.GetProperty("html").GetString(), root.GetProperty("text").GetString());
@@ -759,11 +805,26 @@ namespace mdew
         /// <summary>最近使ったファイルとして覚えておく数（mde と同じ）。</summary>
         private const int MAX_RECENT_FILES = 10;
 
-        /// <summary>最近使ったファイル・フォルダの一覧を HTML 側へ送る（recentFiles。メニューを開いた時に表示する）。</summary>
+        /// <summary>最近使ったファイル・フォルダの一覧を HTML 側へ送る（recentFiles。メニューを開いた時に表示する）。
+        /// タスクバーのアイコンの右クリックの一覧（ジャンプリスト）の「最近使ったフォルダ」も、この一覧に合わせる
+        /// （TaskbarJumpList。一覧が変わった時・ウィンドウが手前に来た時に呼ばれる）。</summary>
         /// <param name="a_settings">設定（一覧を持つもの）。</param>
         private void PostRecentFiles(AppSettings a_settings)
         {
             Post(new { cmd = "recentFiles", files = a_settings.RecentFiles, folders = a_settings.RecentFolders });
+            TaskbarJumpList.Update(a_settings.RecentFolders);
+        }
+
+        /// <summary>
+        /// 画面の文字の言語を変える（メニュー「表示」→「言語」・ほかのウィンドウで変えた時）。C# 側のダイアログ（Loc.cs）と、
+        /// 画面側（web\js\i18n.js。language）と、ジャンプリストの欄の名前を、今の言語にする。
+        /// </summary>
+        /// <param name="a_englishFlg">英語にするなら true。</param>
+        private void ApplyLanguage(bool a_englishFlg)
+        {
+            Loc.SetLanguage(a_englishFlg);
+            Post(new { cmd = "language", lang = a_englishFlg ? "en" : "ja" });
+            TaskbarJumpList.Update(AppSettings.Load().RecentFolders);
         }
 
         /// <summary>開いたフォルダを、最近使ったフォルダの先頭に加える（AddRecentFile と同じ。10 個まで）。</summary>
@@ -807,7 +868,7 @@ namespace mdew
             settings.RecentFolders.RemoveAll(p => string.Equals(p, a_folder, StringComparison.OrdinalIgnoreCase));
             settings.Save();
             PostRecentFiles(settings);
-            Post(new { cmd = "error", message = $"フォルダが見つかりませんでした。\n{a_folder}" });
+            Post(new { cmd = "error", message = Loc.T($"フォルダが見つかりませんでした。\n{a_folder}", $"The folder was not found.\n{a_folder}") });
         }
 
         /// <summary>最近使ったフォルダの「履歴をクリア」：一覧を空にする。</summary>
@@ -833,6 +894,8 @@ namespace mdew
             {
                 return;
             }
+            // タスクバーのアイコンの右クリックの一覧（ジャンプリスト）の「最近使ったもの」にも出す（TaskbarJumpList）
+            TaskbarJumpList.AddToWindowsRecent(full);
             var settings = AppSettings.Load();
             settings.RecentFiles.RemoveAll(p => string.Equals(p, full, StringComparison.OrdinalIgnoreCase));
             settings.RecentFiles.Insert(0, full);
@@ -860,7 +923,7 @@ namespace mdew
             settings.RecentFiles.RemoveAll(p => string.Equals(p, a_path, StringComparison.OrdinalIgnoreCase));
             settings.Save();
             PostRecentFiles(settings);
-            Post(new { cmd = "error", message = $"ファイルが見つかりませんでした。\n{a_path}" });
+            Post(new { cmd = "error", message = Loc.T($"ファイルが見つかりませんでした。\n{a_path}", $"The file was not found.\n{a_path}") });
         }
 
         /// <summary>「履歴をクリア」：最近使ったファイルの一覧を空にする。</summary>
@@ -890,12 +953,13 @@ namespace mdew
             string path = ResolveImagePath(src);
             if (null == path || !File.Exists(path))
             {
-                Post(new { cmd = "error", message = $"この画像は開けません（元のファイルが見つからないか、埋め込みの画像です）。\n{src}" });
+                Post(new { cmd = "error", message = Loc.T($"この画像は開けません（元のファイルが見つからないか、埋め込みの画像です）。\n{src}",
+                    $"This image cannot be opened (the original file was not found, or the image is embedded).\n{src}") });
                 return;
             }
             if (!s_imageTypes.ContainsKey(Path.GetExtension(path)))
             {
-                Post(new { cmd = "error", message = $"画像のファイルではないため開けません。\n{path}" });
+                Post(new { cmd = "error", message = Loc.T($"画像のファイルではないため開けません。\n{path}", $"This file cannot be opened because it is not an image file.\n{path}") });
                 return;
             }
             try
@@ -904,7 +968,7 @@ namespace mdew
             }
             catch (Exception ex)
             {
-                Post(new { cmd = "error", message = $"画像を開けませんでした。\n{path}\n{ex.Message}" });
+                Post(new { cmd = "error", message = Loc.T($"画像を開けませんでした。\n{path}\n{ex.Message}", $"Could not open the image.\n{path}\n{ex.Message}") });
             }
         }
 
@@ -963,11 +1027,11 @@ namespace mdew
             {
                 string baseName = !string.IsNullOrEmpty(m_currentPath)
                     ? Path.GetFileNameWithoutExtension(m_currentPath)
-                    : Path.GetFileNameWithoutExtension(string.IsNullOrEmpty(a_name) ? "無題" : a_name);
+                    : Path.GetFileNameWithoutExtension(string.IsNullOrEmpty(a_name) ? Loc.T("無題", "Untitled") : a_name);
                 var dialog = new SaveFileDialog
                 {
-                    Title = "PDFに書き出し",
-                    Filter = "PDF ファイル (*.pdf)|*.pdf",
+                    Title = Loc.T("PDFに書き出し", "Export to PDF"),
+                    Filter = Loc.T("PDF ファイル (*.pdf)|*.pdf", "PDF Files (*.pdf)|*.pdf"),
                     FileName = baseName + ".pdf",
                     DefaultExt = ".pdf",
                     AddExtension = true,
@@ -994,7 +1058,8 @@ namespace mdew
                 print.ShouldPrintHeaderAndFooter = false;
                 if (!await core.PrintToPdfAsync(dialog.FileName, print))
                 {
-                    Post(new { cmd = "error", message = $"PDFに書き出せませんでした（ファイルが他のアプリで開かれている等）。\n{dialog.FileName}" });
+                    Post(new { cmd = "error", message = Loc.T($"PDFに書き出せませんでした（ファイルが他のアプリで開かれている等）。\n{dialog.FileName}",
+                        $"Could not export to PDF (the file may be open in another app).\n{dialog.FileName}") });
                     return;
                 }
                 ok = true;
@@ -1010,7 +1075,7 @@ namespace mdew
             catch (Exception ex)
             {
                 ErrorLog.Write("PDFに書き出せませんでした", ex);
-                Post(new { cmd = "error", message = $"PDFに書き出せませんでした。\n{ex.Message}" });
+                Post(new { cmd = "error", message = Loc.T($"PDFに書き出せませんでした。\n{ex.Message}", $"Could not export to PDF.\n{ex.Message}") });
             }
             finally
             {
@@ -1236,11 +1301,13 @@ namespace mdew
             Post(new { cmd = "tableSize", rows = ok ? tableDialog.Rows : 0, cols = ok ? tableDialog.Columns : 0 });
         }
 
-        /// <summary>右クリックのメニュー「リンクにする…」：リンク先の URL を入力するダイアログ（mde と同じ）を出し、結果を
-        /// HTML 側に linkUrl で知らせる（リンクは HTML 側で、右クリックした時に選んでいた文字に付ける）。</summary>
-        private void ShowLinkDialog()
+        /// <summary>右クリックのメニュー「リンクにする…」「リンク」→「リンクを編集…」：リンク先の URL を入力するダイアログ
+        /// （mde と同じ）を出し、結果を HTML 側に linkUrl で知らせる（リンクは HTML 側で、右クリックした時に選んでいた文字に
+        /// 付ける・右クリックしたリンクのリンク先を変える）。</summary>
+        /// <param name="a_initialUrl">最初に入れておく URL（「リンクを編集…」の時は今のリンク先。新しいリンクは空）。</param>
+        private void ShowLinkDialog(string a_initialUrl)
         {
-            var linkDialog = new dialog.LinkInputDialog { Owner = this };
+            var linkDialog = new dialog.LinkInputDialog(a_initialUrl) { Owner = this };
             bool ok = true == linkDialog.ShowDialog();
             m_webView.Focus();
             // 取りやめた時・URL が空の時も知らせる（HTML 側で、覚えておいた選択範囲を忘れるため）。url が空なら取りやめ
@@ -1270,6 +1337,8 @@ namespace mdew
         private dialog.FindReplaceWindow m_findWindow;
         /// <summary>フォルダを開いているか（検索の対象に「フォルダ全体」を選べるか）。</summary>
         private bool m_folderOpen;
+        /// <summary>開いているフォルダの名前（タイトルバーに「[フォルダ名]」と表示する。UpdateWindowTitle。開いていなければ null）。</summary>
+        private string m_folderName;
 
         /// <summary>検索と置換のウィンドウを開く（開いていれば手前に出して、検索する文字列の入力欄に移る）。
         /// メインのウィンドウの外へも動かせる。メインのウィンドウを閉じると一緒に閉じる。</summary>
@@ -1359,7 +1428,7 @@ namespace mdew
         /// <param name="a_newWindow">選んだフォルダを新しいウィンドウで開くか（main.js の opensInNewWindow）。</param>
         private void OpenFolder(string a_relPath, bool a_newWindow)
         {
-            var dialog = new OpenFolderDialog { Title = "フォルダを開く" };
+            var dialog = new OpenFolderDialog { Title = Loc.T("フォルダを開く", "Open Folder") };
             if (true != dialog.ShowDialog(this))
             {
                 return;
@@ -1393,6 +1462,7 @@ namespace mdew
             if (folder.EndsWith(":")) folder += Path.DirectorySeparatorChar; // ドライブの直下（C:\）
             string name = Path.GetFileName(folder);
             m_folderOpen = true;
+            m_folderName = string.IsNullOrEmpty(name) ? folder : name;
             m_findWindow?.SetFolderAvailable(true);
             Post(new { cmd = "folderOpened", root = folder, name = string.IsNullOrEmpty(name) ? folder : name });
             AddRecentFolder(folder);
@@ -1423,7 +1493,7 @@ namespace mdew
             m_currentPath = null;
             m_hasBom = false;
             m_useCrLf = true;
-            Post(new { cmd = "load", path = (string)null, name = "無題", docBase = (string)null, markdown = "" });
+            Post(new { cmd = "load", path = (string)null, name = Loc.T("無題", "Untitled"), docBase = (string)null, markdown = "" });
         }
 
         /// <summary>フォルダビューでフォルダを展開した時に、直下のサブフォルダと Markdown ファイルを返す（dirList を送る）。</summary>
@@ -1440,7 +1510,7 @@ namespace mdew
         {
             if (!File.Exists(a_path))
             {
-                Post(new { cmd = "error", message = $"ファイルが見つかりません。\n{a_path}" });
+                Post(new { cmd = "error", message = Loc.T($"ファイルが見つかりません。\n{a_path}", $"The file was not found.\n{a_path}") });
                 return;
             }
             LoadFile(a_path);
@@ -1565,7 +1635,7 @@ namespace mdew
             catch (Exception ex)
             {
                 ErrorLog.Write("新しいウィンドウを開けませんでした", ex);
-                Post(new { cmd = "error", message = $"新しいウィンドウを開けませんでした。\n{ex.Message}" });
+                Post(new { cmd = "error", message = Loc.T($"新しいウィンドウを開けませんでした。\n{ex.Message}", $"Could not open a new window.\n{ex.Message}") });
             }
         }
 
@@ -1578,7 +1648,7 @@ namespace mdew
             string readmePath = Path.Combine(AppContext.BaseDirectory, "README.md");
             if (!File.Exists(readmePath))
             {
-                MessageBox.Show(this, "README.md が見つかりませんでした：" + readmePath, "Readmeを開く",
+                MessageBox.Show(this, Loc.T("README.md が見つかりませんでした：", "README.md was not found: ") + readmePath, Loc.T("Readmeを開く", "Open Readme"),
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -1705,7 +1775,7 @@ namespace mdew
             {
                 // お知らせだけが先に出ないよう、ウィンドウを表示してから知らせる
                 RevealWindow();
-                MessageBox.Show(this, $"起動時に指定されたファイルが見つかりません。\n{path}",
+                MessageBox.Show(this, Loc.T($"起動時に指定されたファイルが見つかりません。\n{path}", $"The file specified at startup was not found.\n{path}"),
                     Program.AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             // ファイルを開けた時は、画面に表示し終えた時（DocumentTitleChanged）に起動時間を記録する
@@ -1720,7 +1790,7 @@ namespace mdew
             if (!Uri.TryCreate(a_url, UriKind.Absolute, out Uri uri) ||
                 ("http" != uri.Scheme && "https" != uri.Scheme && "mailto" != uri.Scheme))
             {
-                Post(new { cmd = "error", message = $"このリンクは開けません。\n{a_url}" });
+                Post(new { cmd = "error", message = Loc.T($"このリンクは開けません。\n{a_url}", $"This link cannot be opened.\n{a_url}") });
                 return;
             }
             try
@@ -1729,7 +1799,7 @@ namespace mdew
             }
             catch (Exception ex)
             {
-                Post(new { cmd = "error", message = $"リンク先を開けませんでした。\n{a_url}\n{ex.Message}" });
+                Post(new { cmd = "error", message = Loc.T($"リンク先を開けませんでした。\n{a_url}\n{ex.Message}", $"Could not open the link.\n{a_url}\n{ex.Message}") });
             }
         }
 
@@ -1740,7 +1810,7 @@ namespace mdew
         {
             if (string.IsNullOrEmpty(m_currentPath))
             {
-                Post(new { cmd = "error", message = "保存していない文書では、相対パスのリンクは開けません。" });
+                Post(new { cmd = "error", message = Loc.T("保存していない文書では、相対パスのリンクは開けません。", "Relative links cannot be opened in a document that has not been saved.") });
                 return;
             }
             string full;
@@ -1754,7 +1824,7 @@ namespace mdew
             }
             if (null == full || !File.Exists(full))
             {
-                Post(new { cmd = "error", message = $"リンク先のファイルが見つかりません。\n{a_relativePath}" });
+                Post(new { cmd = "error", message = Loc.T($"リンク先のファイルが見つかりません。\n{a_relativePath}", $"The linked file was not found.\n{a_relativePath}") });
                 return;
             }
             LoadFile(full);
@@ -1779,7 +1849,7 @@ namespace mdew
             }
             catch (Exception ex)
             {
-                Post(new { cmd = "error", message = $"ファイルを開けませんでした。\n{ex.Message}" });
+                Post(new { cmd = "error", message = Loc.T($"ファイルを開けませんでした。\n{ex.Message}", $"Could not open the file.\n{ex.Message}") });
             }
         }
 
@@ -1792,7 +1862,7 @@ namespace mdew
         {
             if (!SaveFile(a_markdown, a_saveAs, a_images, out string error) && null != error)
             {
-                Post(new { cmd = "error", message = $"保存できませんでした。\n{error}" });
+                Post(new { cmd = "error", message = Loc.T($"保存できませんでした。\n{error}", $"Could not save the file.\n{error}") });
             }
         }
 
@@ -1811,8 +1881,8 @@ namespace mdew
             {
                 var sfd = new SaveFileDialog
                 {
-                    Filter = "Markdown ファイル (*.md)|*.md|すべてのファイル (*.*)|*.*",
-                    FileName = string.IsNullOrEmpty(path) ? "無題.md" : Path.GetFileName(path),
+                    Filter = Loc.T("Markdown ファイル (*.md)|*.md|すべてのファイル (*.*)|*.*", "Markdown Files (*.md)|*.md|All Files (*.*)|*.*"),
+                    FileName = string.IsNullOrEmpty(path) ? Loc.T("無題.md", "Untitled.md") : Path.GetFileName(path),
                 };
                 if (true != sfd.ShowDialog(this))
                 {
@@ -1886,7 +1956,7 @@ namespace mdew
             }
             catch (Exception ex)
             {
-                Post(new { cmd = "error", message = $"クリップボードの画像を貼り付けられませんでした。\n{ex.Message}" });
+                Post(new { cmd = "error", message = Loc.T($"クリップボードの画像を貼り付けられませんでした。\n{ex.Message}", $"Could not paste the image from the clipboard.\n{ex.Message}") });
             }
         }
 
@@ -2251,7 +2321,7 @@ namespace mdew
                 foreach (JsonElement f in a_files.Value.EnumerateArray())
                 {
                     string path = f.GetProperty("path").GetString();
-                    names.Add(string.IsNullOrEmpty(path) ? "無題" : Path.GetFileName(path));
+                    names.Add(string.IsNullOrEmpty(path) ? Loc.T("無題", "Untitled") : Path.GetFileName(path));
                 }
                 if (0 == names.Count)
                 {
@@ -2263,21 +2333,22 @@ namespace mdew
             }
             else
             {
-                names.Add(string.IsNullOrEmpty(m_currentPath) ? "無題" : Path.GetFileName(m_currentPath));
+                names.Add(string.IsNullOrEmpty(m_currentPath) ? Loc.T("無題", "Untitled") : Path.GetFileName(m_currentPath));
             }
             var lines = new StringBuilder();
             for (int i = 0; i < names.Count; i++)
             {
                 if (4 == i && 5 < names.Count)
                 {
-                    lines.Append($"ほか {names.Count - 4} 個のファイル\n");
+                    lines.Append(Loc.T($"ほか {names.Count - 4} 個のファイル\n", $"and {names.Count - 4} more files\n"));
                     break;
                 }
                 lines.Append(names[i]).Append('\n');
             }
             string message = a_files.HasValue
-                ? lines + "は変更されています。閉じる前に保存しますか？"
-                : lines + "は変更されています。\n画面が応答しないため保存できません。保存せずに閉じますか？";
+                ? Loc.T(lines + "は変更されています。閉じる前に保存しますか？", lines + "has been modified. Save before closing?")
+                : Loc.T(lines + "は変更されています。\n画面が応答しないため保存できません。保存せずに閉じますか？",
+                    lines + "has been modified.\nThe changes cannot be saved because the window is not responding. Close without saving?");
 
             // Windows のメッセージボックスで確認する（はい・いいえ・キャンセル。既定は「はい」）。新しい見た目で表示されるよう、
             // app.manifest でコモンコントロール 6 を使う設定にしている
@@ -2334,7 +2405,7 @@ namespace mdew
                     {
                         return; // 保存先を選ぶダイアログでキャンセルした：閉じない（ほかのファイルも保存しない）
                     }
-                    failed.Add(new { path = string.IsNullOrEmpty(path) ? "(無題)" : path, message = error });
+                    failed.Add(new { path = string.IsNullOrEmpty(path) ? Loc.T("(無題)", "(Untitled)") : path, message = error });
                     continue;
                 }
                 try
@@ -2696,15 +2767,21 @@ namespace mdew
             {
                 // 使えなくても動作には影響しない（起動が速くならないだけ）
             }
+            // タスクバーのアイコンをまとめるためのアプリの ID を、ウィンドウを作る前に設定する（TaskbarJumpList 参照）
+            TaskbarJumpList.SetAppUserModelId();
             var app = new Application();
+            AppSettings startupSettings = AppSettings.Load();
             // 配色（ライト・ダーク）。すべてのウィンドウに、開いた時に色を入れる（Theme.cs）
-            Theme.Initialize(AppSettings.Load().Theme);
+            Theme.Initialize(startupSettings.Theme);
+            // 画面の文字の言語（メニュー「表示」→「言語」で選んだ言語。選んでいなければ Windows の表示言語。Loc.cs）
+            Loc.SetLanguage(startupSettings.IsEnglishLanguage());
             // 想定外のエラーでアプリが落ちた時に原因を追えるよう、エラーの内容を記録する（ErrorLog 参照）
             app.DispatcherUnhandledException += (s, e) =>
             {
                 ErrorLog.Write("画面の処理中の想定外のエラー", e.Exception);
-                MessageBox.Show($"予期しないエラーが発生しました。\n\n{e.Exception.Message}\n\n詳細は {ErrorLog.FilePath} に記録しました。",
-                    "エラー", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(Loc.T($"予期しないエラーが発生しました。\n\n{e.Exception.Message}\n\n詳細は {ErrorLog.FilePath} に記録しました。",
+                    $"An unexpected error occurred.\n\n{e.Exception.Message}\n\nDetails were written to {ErrorLog.FilePath}."),
+                    Loc.T("エラー", "Error"), MessageBoxButton.OK, MessageBoxImage.Error);
                 e.Handled = true;
             };
             AppDomain.CurrentDomain.UnhandledException += (s, e) => ErrorLog.Write("想定外のエラー（アプリ終了）", e.ExceptionObject as Exception);
