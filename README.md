@@ -203,8 +203,9 @@ Click a check box to check or uncheck it. Pressing Enter in a check box item mak
 too. Pressing BackSpace at the start of a check box item removes the check box and makes it a normal item.
 
 You can also put a table inside a list item (right-click in the item → "Insert Table…", or paste a table). Pressing
-Enter in the last row of a table in an item moves to the next item (after the list, if it is the last item).
-Pressing Enter at the bottom-right of the table adds the next item, and Shift+Enter adds a line in the same item.
+Enter in the last row of a table in an item adds the next item (a new bullet; if the item has more text after the
+table, the cursor moves there instead). If you click just right of the last row of the table, Enter there also adds
+the next item, and Shift+Enter adds a line in the same item.
 Blank lines between items are also saved as they are.
 
 You can also put a check box at the start of a table cell (except in the header row). Type `[ ]` or `[x]` at the
@@ -269,7 +270,8 @@ paragraph becomes the table).
 
 - **Tab** / **Shift+Tab**: move to the next / previous cell (the text of the cell you move to is selected). Pressing
   Tab in the last cell adds a row.
-- **Enter**: move to the cell below (in the last row, move to after the table).
+- **Enter**: move to the cell below (in the last row, move to after the table; in a table inside a list item, add
+  the next item).
 - **Shift+Enter**: start a new line in the cell (saved as `<br>`).
 - **↑** / **↓**: when a cell has several lines, move between the lines. On the top or bottom line, move to the cell
   above or below (in the top or bottom row of the table, move to before or after the table). When you enter a table

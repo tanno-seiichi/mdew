@@ -42,7 +42,7 @@ mde の画面を HTML で作り直したアプリケーションです。この�
   - `markdown.js`・`editor.js`・`clipboard.js`・`find.js`・`i18n.js` は、mdevc（VS Code 版。`C:\src\mde-tools\mdevc\web\js`）と
     同じもの（ホストとのやり取りは `main.js` だけにある）。片方を直した時は、もう片方にも入れる。
     ただし、mde から移植した編集の機能（画像のドロップ・「画像を保存…」「画像を削除」・「通常表記に戻す」・
-    「コードブロック全体をコピー」・コードブロックの Shift+Tab・リンクの開き方）の分は、`editor.js`・`i18n.js` が mdevc より新しい。
+    「コードブロック全体をコピー」・コードブロックの Shift+Tab・リンクの開き方・項目の中の表の最後の行の Enter で次の項目を作る）の分は、`editor.js`・`i18n.js` が mdevc より新しい。
     ホスト側が要る機能は、省略できるハンドラー（`onSaveImage`・`paneMenuItems`・`linkNeedsCtrl`）の時だけ働くので、
     そのまま mdevc にコピーしても動く
 - `msi\`：インストーラー（WiX Toolset 4）のプロジェクト（mde の msi を元にしたもの）

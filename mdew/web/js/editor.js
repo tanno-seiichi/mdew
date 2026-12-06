@@ -1352,6 +1352,37 @@ export class Editor {
       this.placeCaretAtStart(p);
       return true;
     }
+    this.insertItemAfter(a_li);
+    return true;
+  }
+
+  /**
+   * リストの項目の中の表の、最後の行のセルで Enter：表の後ろに項目の続きの文字が無ければ（空白・入れ子のリストだけなら）、
+   * 次の項目を作る（mde と同じ。表の右下で Enter を押すと、次の「・」が増える）。表の後ろに続きの文字がある時は何もしない
+   * （呼び出し元が、下へ移る＝続きの文字へ移る）。
+   * @param {HTMLElement} a_cell カーソルのあるセル
+   * @returns {boolean} 次の項目を作ったか
+   */
+  addItemAfterNestedTable(a_cell) {
+    const table = a_cell.closest('table');
+    const li = table ? table.parentNode : null;
+    if (!li || 'LI' !== li.tagName || !this.m_root.contains(li)) return false;
+    const rows = table.rows;
+    if (a_cell.parentNode !== rows[rows.length - 1]) return false;
+    for (let n = table.nextSibling; n; n = n.nextSibling) {
+      const blank = 3 === n.nodeType ? '' === n.data.replace(/\u200b/g, '').trim() : 'BR' === n.nodeName || /^(UL|OL)$/.test(n.nodeName);
+      if (!blank) return false;
+    }
+    this.checkpoint('edit');
+    this.insertItemAfter(li);
+    return true;
+  }
+
+  /**
+   * 項目の後ろに、空の項目を作ってカーソルを置く（項目の間の空行の数・チェックボックスは、元の項目に合わせる）。
+   * @param {HTMLElement} a_li 元の項目
+   */
+  insertItemAfter(a_li) {
     const li = document.createElement('li');
     if (undefined !== a_li.dataset.blank) li.dataset.blank = a_li.dataset.blank;
     if (a_li.classList.contains('task')) {
@@ -1360,7 +1391,6 @@ export class Editor {
     }
     a_li.after(li);
     this.placeCaretAtStart(li);
-    return true;
   }
 
   /**
@@ -1382,8 +1412,10 @@ export class Editor {
       return true;
     }
     if ('TD' === tag || 'TH' === tag) {
-      // 表のセルで Enter：下のセルへ移る（mde と同じ。セルの中の改行は Shift+Enter）。最後の行では表の外へ出る
+      // 表のセルで Enter：下のセルへ移る（mde と同じ。セルの中の改行は Shift+Enter）。最後の行では表の外へ出る。
+      // ただし、リストの項目の中の表の最後の行で、表の後ろに項目の続きの文字が無い時は、次の項目を作る（mde と同じ）
       e.preventDefault();
+      if (this.addItemAfterNestedTable(a_block)) return true;
       return this.moveVertical(a_block, 1);
     }
     if ('LI' === tag && '' === this.ownText(a_block)) {
