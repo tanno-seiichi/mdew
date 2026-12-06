@@ -56,6 +56,8 @@ namespace mdew
         private int m_docGeneration;
         /// <summary>起動時引数で指定されたファイルのパス（開いた後は null）。</summary>
         private string m_startupPath;
+        /// <summary>起動時引数 --anchor= の値（リンクから新しいウィンドウで開いた時に、開いた後に移動する見出し。無ければ null）。</summary>
+        private string m_startupAnchor;
         /// <summary>「新規」で開いたウィンドウの位置・サイズ（起動時引数 --placement=。OpenNewWindow 参照）。</summary>
         private readonly WindowBounds m_startupBounds;
         /// <summary>「新規」で開いたウィンドウを最大化して開くか。</summary>
@@ -86,7 +88,8 @@ namespace mdew
         /// <summary>ウィンドウを作る（まだ表示しない）。表示と WebView2 の準備は StartHidden で行う。</summary>
         /// <param name="a_startupPath">起動時引数で指定されたファイルのパス（無ければ null）。</param>
         /// <param name="a_placement">起動時引数 --placement= の値（「新規」で開いた時だけ。無ければ null）。</param>
-        public MainWindow(string a_startupPath, string a_placement)
+        /// <param name="a_anchor">起動時引数 --anchor= の値（リンクから新しいウィンドウで開いた時だけ。無ければ null）。</param>
+        public MainWindow(string a_startupPath, string a_placement, string a_anchor = null)
         {
             // WebView2 の環境を作り始める（時間がかかるので、ウィンドウの作成・表示と並行して進める）
             m_webViewEnvironment = CreateWebViewEnvironmentAsync();
@@ -101,6 +104,7 @@ namespace mdew
                 HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(PaintBackgroundBeforeRender);
             ContentRendered += (s, e) => { m_contentRendered = true; };
             m_startupPath = ResolveStartupPath(a_startupPath);
+            m_startupAnchor = a_anchor;
             m_startupBounds = ParsePlacement(a_placement, out m_startupMaximized);
             Title = $"{Program.AppName} v{Program.Version}";
             // 初めて起動した時のウィンドウの大きさ（mde と同じ。2回目からは前回終了時の大きさ）
@@ -575,7 +579,13 @@ namespace mdew
                     OpenUrl(root.GetProperty("url").GetString());
                     break;
                 case "openRelative":
-                    OpenRelativeFile(root.GetProperty("path").GetString());
+                    OpenLinkedPath(root.GetProperty("path").GetString(),
+                        root.TryGetProperty("anchor", out JsonElement linkAnchor) && JsonValueKind.String == linkAnchor.ValueKind ? linkAnchor.GetString() : null);
+                    break;
+                case "openNewWindow":
+                    // リンク先の Markdown のファイルを、新しいウィンドウで開く（「#見出し」があれば、開いた後にその見出しへ移動する）
+                    OpenNewWindow(root.GetProperty("path").GetString(),
+                        root.TryGetProperty("anchor", out JsonElement newAnchor) && JsonValueKind.String == newAnchor.ValueKind ? newAnchor.GetString() : null);
                     break;
                 case "pasteImage":
                     SavePastedImage(root.GetProperty("id").GetInt32(), root.GetProperty("type").GetString(),
@@ -609,6 +619,9 @@ namespace mdew
                     break;
                 case "openImage":
                     OpenImage(root.GetProperty("src").GetString());
+                    break;
+                case "saveImage":
+                    SaveImageAs(root.GetProperty("src").GetString());
                     break;
                 case "exportPdf":
                     _ = ExportPdfAsync(root.GetProperty("name").GetString());
@@ -969,6 +982,60 @@ namespace mdew
             catch (Exception ex)
             {
                 Post(new { cmd = "error", message = Loc.T($"画像を開けませんでした。\n{path}\n{ex.Message}", $"Could not open the image.\n{path}\n{ex.Message}") });
+            }
+        }
+
+        /// <summary>右クリックの「画像を保存…」：画像のファイルを、選んだ場所にコピーする（mde と同じ）。同じ名前のファイルが
+        /// あっても上書きせず、名前の後ろに _1・_2… を付ける。ネットの画像・埋め込みの画像（data:）は保存できない。</summary>
+        /// <param name="a_src">画像の参照先（文書に書かれたまま。貼り付けた画像は https://tmp.mdew/…）。</param>
+        private void SaveImageAs(string a_src)
+        {
+            string src = (a_src ?? string.Empty).Trim();
+            string sourcePath = ResolveImagePath(src);
+            if (null == sourcePath || !File.Exists(sourcePath))
+            {
+                MessageBox.Show(this, Loc.T($"この画像は保存できません（ネットの画像・埋め込みの画像か、元のファイルが見つかりません）。\n{src}",
+                    $"This image cannot be saved (it is a web or embedded image, or the original file was not found).\n{src}"),
+                    Loc.T("画像を保存", "Save Image"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var dialog = new SaveFileDialog
+            {
+                FileName = Path.GetFileName(sourcePath),
+                Filter = Loc.T("画像ファイル|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.svg|すべてのファイル|*.*",
+                    "Image files|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.svg|All files|*.*"),
+                OverwritePrompt = false,
+            };
+            if (true != dialog.ShowDialog(this))
+            {
+                return;
+            }
+            try
+            {
+                string destPath = dialog.FileName;
+                string sourceFull = Path.GetFullPath(sourcePath);
+                if (string.Equals(sourceFull, Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
+                {
+                    return; // 元のファイル自身を選んだ（何もしなくてよい）
+                }
+                if (File.Exists(destPath))
+                {
+                    string dir = Path.GetDirectoryName(destPath);
+                    string baseName = Path.GetFileNameWithoutExtension(destPath);
+                    string ext = Path.GetExtension(destPath);
+                    int counter = 1;
+                    do
+                    {
+                        destPath = Path.Combine(dir, $"{baseName}_{counter}{ext}");
+                        counter++;
+                    } while (File.Exists(destPath));
+                }
+                File.Copy(sourcePath, destPath);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, Loc.T("保存できませんでした：", "Could not save the image: ") + ex.Message, Loc.T("画像を保存", "Save Image"),
+                    MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -1612,11 +1679,14 @@ namespace mdew
 
         /// <summary>「新規」で開いたウィンドウの位置・サイズを渡す起動時引数の名前。</summary>
         private const string PLACEMENT_OPTION = "--placement=";
+        /// <summary>リンクから新しいウィンドウで開いた時に、開いた後に移動する見出し（リンクの「#」より後ろ）を渡す起動時引数の名前。</summary>
+        public const string ANCHOR_OPTION = "--anchor=";
 
         /// <summary>「新規」：このアプリをもう 1 つ起動して、新しいウィンドウを開く。新しいウィンドウは、
         /// 今のウィンドウから少し右下にずらした位置に同じ大きさで開く（今のウィンドウが最大化されていれば最大化）。</summary>
         /// <param name="a_path">新しいウィンドウで開くファイルのパス（省略時は何も開かない＝新規）。</param>
-        private void OpenNewWindow(string a_path = null)
+        /// <param name="a_anchor">開いた後に移動する見出し（リンクの「#」より後ろ。省略可）。</param>
+        private void OpenNewWindow(string a_path = null, string a_anchor = null)
         {
             try
             {
@@ -1625,6 +1695,10 @@ namespace mdew
                 if (null != placement)
                 {
                     psi.ArgumentList.Add(PLACEMENT_OPTION + placement);
+                }
+                if (!string.IsNullOrEmpty(a_anchor))
+                {
+                    psi.ArgumentList.Add(ANCHOR_OPTION + a_anchor);
                 }
                 if (null != a_path)
                 {
@@ -1639,16 +1713,16 @@ namespace mdew
             }
         }
 
-        /// <summary>「ヘルプ」→「Readmeを開く」（F1）：実行フォルダの README.md（mdew.csproj の設定で、ビルド時に
-        /// リポジトリ直下の README.md がコピーされる。インストーラーでもインストール先に置く）を、新しいウィンドウで開く
+        /// <summary>「ヘルプ」→「Readmeを開く」（F1）：実行フォルダの README（英語の時は README.md、日本語の時は README.ja.md。
+        /// mdew.csproj の設定で、ビルド時にリポジトリ直下の 2 つがコピーされる。インストーラーでもインストール先に置く）を、新しいウィンドウで開く
         /// （mde と同じ。今のウィンドウで開いているファイルには触れない）。検索と置換等のダイアログで F1 を押した時は、
         /// Program.Main で登録したハンドラーから、ダイアログの Owner のこのウィンドウに対して呼ばれる。</summary>
         public void OpenReadme()
         {
-            string readmePath = Path.Combine(AppContext.BaseDirectory, "README.md");
+            string readmePath = Path.Combine(AppContext.BaseDirectory, Loc.IsEnglish ? "README.md" : "README.ja.md");
             if (!File.Exists(readmePath))
             {
-                MessageBox.Show(this, Loc.T("README.md が見つかりませんでした：", "README.md was not found: ") + readmePath, Loc.T("Readmeを開く", "Open Readme"),
+                MessageBox.Show(this, Loc.T("Readme が見つかりませんでした：", "The Readme was not found: ") + readmePath, Loc.T("Readmeを開く", "Open Readme"),
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -1765,6 +1839,12 @@ namespace mdew
             if (File.Exists(path))
             {
                 LoadFile(path);
+                if (!string.IsNullOrEmpty(m_startupAnchor) && null != m_currentPath)
+                {
+                    // リンクから新しいウィンドウで開いた時：リンクの「#見出し」の見出しへ移動する（load の後に届く）
+                    Post(new { cmd = "jumpAnchor", anchor = m_startupAnchor });
+                }
+                m_startupAnchor = null;
             }
             else if (Directory.Exists(path))
             {
@@ -1803,20 +1883,32 @@ namespace mdew
             }
         }
 
-        /// <summary>相対パスで書かれた Markdown ファイルへのリンクを、開いているファイルのフォルダ基準で解決して、
-        /// このウィンドウで開く。</summary>
-        /// <param name="a_relativePath">リンクに書かれた相対パス（# より後ろは除いたもの）。</param>
-        private void OpenRelativeFile(string a_relativePath)
+        /// <summary>ファイルへのリンク（相対パス・「C:\…」・「file:///C:/…」）を開く（mde と同じ）。相対パスは、開いているファイルの
+        /// フォルダ基準で解決する。Markdown のファイル（.md・.markdown）は、HTML 側に openLinkedFile を送り、今のファイル自身なら
+        /// 見出しへ移動・開いているフォルダの中ならこのウィンドウで開く・それ以外は新しいウィンドウで開く（main.js の openLinkedFile）。
+        /// Markdown 以外のファイル（.txt・.pdf・画像等）は、Windows でそのファイルに関連付けられたアプリで開く（OpenWithAssociatedApp）。</summary>
+        /// <param name="a_path">リンクに書かれたパス（# より後ろは除き、URL エンコードは元に戻したもの）。</param>
+        /// <param name="a_anchor">リンクの # より後ろ（無ければ null）。</param>
+        private void OpenLinkedPath(string a_path, string a_anchor)
         {
-            if (string.IsNullOrEmpty(m_currentPath))
-            {
-                Post(new { cmd = "error", message = Loc.T("保存していない文書では、相対パスのリンクは開けません。", "Relative links cannot be opened in a document that has not been saved.") });
-                return;
-            }
-            string full;
+            string linkPath = (a_path ?? string.Empty).Trim();
+            string full = null;
             try
             {
-                full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(m_currentPath), a_relativePath.Replace('/', Path.DirectorySeparatorChar)));
+                string pathPart = linkPath.Replace('/', Path.DirectorySeparatorChar);
+                if (Path.IsPathRooted(pathPart) && pathPart.Length >= 2 && (':' == pathPart[1] || pathPart.StartsWith(@"\\")))
+                {
+                    full = Path.GetFullPath(pathPart); // C:\dir\a.md・\\server\share\a.md
+                }
+                else if (string.IsNullOrEmpty(m_currentPath))
+                {
+                    Post(new { cmd = "error", message = Loc.T("保存していない文書では、相対パスのリンクは開けません。", "Relative links cannot be opened in a document that has not been saved.") });
+                    return;
+                }
+                else
+                {
+                    full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(m_currentPath), pathPart));
+                }
             }
             catch (Exception)
             {
@@ -1824,10 +1916,47 @@ namespace mdew
             }
             if (null == full || !File.Exists(full))
             {
-                Post(new { cmd = "error", message = Loc.T($"リンク先のファイルが見つかりません。\n{a_relativePath}", $"The linked file was not found.\n{a_relativePath}") });
+                Post(new { cmd = "error", message = Loc.T($"リンク先のファイルが見つかりません。\n{full ?? linkPath}", $"The linked file was not found.\n{full ?? linkPath}") });
                 return;
             }
-            LoadFile(full);
+            if (!IsMarkdownFile(full))
+            {
+                OpenWithAssociatedApp(full);
+                return;
+            }
+            Post(new { cmd = "openLinkedFile", path = full, anchor = a_anchor ?? string.Empty });
+        }
+
+        /// <summary>実行すると、プログラムとして動くファイルの拡張子（リンクをクリックしただけで動かないよう、開く前に確かめる）。</summary>
+        private static readonly System.Collections.Generic.HashSet<string> s_executableExtensions =
+            new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi",
+                ".msp", ".scr", ".pif", ".cpl", ".msc", ".jar", ".lnk", ".reg", ".url", ".appref-ms", ".application", ".appx",
+                ".msix", ".dll", ".sys", ".inf",
+            };
+
+        /// <summary>Markdown 以外のファイルへのリンクを、Windows でそのファイルに関連付けられたアプリで開く（エクスプローラーで
+        /// ダブルクリックした時と同じ。mde と同じ）。プログラム（.exe・.bat 等）は、リンクをクリックしただけで動かないよう、開く前に確かめる。</summary>
+        /// <param name="a_path">ファイルのフルパス。</param>
+        private void OpenWithAssociatedApp(string a_path)
+        {
+            if (s_executableExtensions.Contains(Path.GetExtension(a_path)) &&
+                MessageBoxResult.Yes != MessageBox.Show(this,
+                    Loc.T("リンク先はプログラム（実行するファイル）です。実行しますか？\n", "The link points to a program (a file that runs). Do you want to run it?\n") + a_path,
+                    Loc.T("ファイルリンク", "File Link"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No))
+            {
+                return;
+            }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(a_path) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, Loc.T("ファイルを開けませんでした（関連付けられたアプリが無い等）：\n", "Could not open the file (for example, no app is associated with it):\n") +
+                    a_path + "\n" + ex.Message, Loc.T("ファイルリンク", "File Link"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
 
         /// <summary>ファイルを読み込んで HTML 側に表示させる（load を送る）。BOM の有無・改行の種類は保存時のために覚えておく。</summary>
@@ -2811,14 +2940,20 @@ namespace mdew
             // 起動・終了の記録（TRACE_LOG の時だけ。ErrorLog.Trace）
             ErrorLog.Trace($"起動（v{Version}）");
             app.Exit += (s, e) => { ErrorLog.Trace($"終了（終了コード={e.ApplicationExitCode}）"); };
-            // 起動時引数：開くファイルのパスと、「新規」で開いた時のウィンドウの位置（--placement=）
+            // 起動時引数：開くファイルのパスと、「新規」で開いた時のウィンドウの位置（--placement=）、
+            // リンクから開いた時の移動先の見出し（--anchor=）
             string path = null;
             string placement = null;
+            string anchor = null;
             foreach (string arg in a_args)
             {
                 if (arg.StartsWith("--placement=", StringComparison.Ordinal))
                 {
                     placement = arg.Substring("--placement=".Length);
+                }
+                else if (arg.StartsWith(MainWindow.ANCHOR_OPTION, StringComparison.Ordinal))
+                {
+                    anchor = arg.Substring(MainWindow.ANCHOR_OPTION.Length);
                 }
                 else if (null == path)
                 {
@@ -2827,7 +2962,7 @@ namespace mdew
             }
             // ウィンドウは、画面の準備ができてから表示する（MainWindow.StartHidden）。非同期の処理（await の続き）が UI の
             // スレッドで動くよう、アプリが動き始めてから（Startup）作る
-            app.Startup += (s, e) => new MainWindow(path, placement).StartHidden();
+            app.Startup += (s, e) => new MainWindow(path, placement, anchor).StartHidden();
             app.Run();
         }
     }

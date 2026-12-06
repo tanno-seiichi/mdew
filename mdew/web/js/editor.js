@@ -75,6 +75,12 @@ export class Editor {
    * @param {(srcs: string[]) => Promise<(string|null)[]>} a_handlers.importImages 他のアプリが置いた画像のファイル
    *   （Excel の一時ファイル等）を、貼り付けた画像としてホストにコピーしてもらう（URL を返す。コピーできなければ null）
    * @param {() => void} [a_handlers.onOpenHelp] ヘルプを開く（右クリックの「ヘルプを開く」。無ければメニューに出さない）
+   * @param {(src: string) => void} [a_handlers.onSaveImage] 画像を別の場所に保存する（右クリックの「画像を保存…」。書かれた
+   *   ままの参照先。無ければメニューに出さない）
+   * @param {() => object[]} [a_handlers.paneMenuItems] 右クリックのメニューの下に加える項目（mdew：「フォルダを表示」
+   *   「アウトラインを表示」。無ければ加えない）
+   * @param {() => boolean} [a_handlers.linkNeedsCtrl] リンクを開くのに Ctrl+クリックが要るか（mdew：メニュー「表示」→
+   *   「リンクの開き方」。無ければクリックだけで開く）
    */
   constructor(a_root, a_handlers) {
     this.m_root = a_root;
@@ -153,6 +159,15 @@ export class Editor {
     // マウスの中ボタンでのリンクのクリックも、ホストの Webview に届かないようにする（onClick の stopLinkNavigation 参照）
     a_root.addEventListener('auxclick', (e) => this.stopLinkNavigation(e));
     a_root.addEventListener('contextmenu', (e) => this.onContextMenu(e));
+    // 画像のファイルのドラッグ＆ドロップ：ドロップした位置に、貼り付けた画像と同じく挿入する（mde と同じ）。画像でない
+    // ファイルは何もしない（ブラウザ・ホストがファイルを開いて、編集中の画面が置き換わらないように）
+    a_root.addEventListener('dragover', (e) => {
+      if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = this.m_readOnly ? 'none' : 'copy';
+      }
+    });
+    a_root.addEventListener('drop', (e) => this.onDropFiles(e));
     // リンクの上にマウスを乗せた時に、ステータスバーへリンク先を出す（文書の要素には手を加えない）
     a_root.addEventListener('mouseover', (e) => {
       const link = e.target.closest && e.target.closest('a[href]');
@@ -1465,6 +1480,7 @@ export class Editor {
     if ('PRE' === a_block.tagName) {
       this.checkpoint('edit');
       if (!a_shift) this.insertTextAtCaret('\t');
+      else this.outdentCodeLine(a_block);
       return true;
     }
     if ('TD' === a_block.tagName || 'TH' === a_block.tagName) return this.moveToCell(a_block, a_shift);
@@ -1474,6 +1490,53 @@ export class Editor {
     const target = a_shift ? this.outdent(a_block) : this.indent(a_block);
     if (target) this.restoreCaretInside(target, offset);
     return !!target;
+  }
+
+  /**
+   * コードブロックの中で Shift+Tab：カーソルのある行の行頭の字下げを1段戻す（行頭のタブ1つ、または空白4つまで。mde と同じ）。
+   * @param {HTMLElement} a_pre コードブロック（pre）
+   */
+  outdentCodeLine(a_pre) {
+    const sel = getSelection();
+    if (!sel.rangeCount) return;
+    const before = document.createRange();
+    before.setStart(a_pre, 0);
+    before.setEnd(sel.anchorNode, sel.anchorOffset);
+    const offset = before.toString().length;
+    const walker = document.createTreeWalker(a_pre, NodeFilter.SHOW_TEXT);
+    // カーソルのある行の先頭の位置（文字の数）
+    const text = a_pre.textContent;
+    const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
+    const m = text.slice(lineStart).match(/^(\t| {1,4})/);
+    if (!m) return;
+    // 行の先頭の位置を含む文字のノードで、字下げを消す（字下げは1つのノードの中にある前提。違えば何もしない）
+    let pos = 0;
+    let node = null;
+    for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
+      if (lineStart < pos + cur.data.length) {
+        node = cur;
+        break;
+      }
+      pos += cur.data.length;
+    }
+    if (!node || node.data.slice(lineStart - pos, lineStart - pos + m[1].length) !== m[1]) return;
+    node.deleteData(lineStart - pos, m[1].length);
+    const caret = Math.max(lineStart, offset - m[1].length);
+    // カーソルを元の文字の位置に戻す
+    const walker2 = document.createTreeWalker(a_pre, NodeFilter.SHOW_TEXT);
+    let remain = caret;
+    let n;
+    while ((n = walker2.nextNode())) {
+      if (remain <= n.data.length) {
+        const r = document.createRange();
+        r.setStart(n, remain);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+        return;
+      }
+      remain -= n.data.length;
+    }
   }
 
   /**
@@ -1795,7 +1858,9 @@ export class Editor {
     const link = this.stopLinkNavigation(e);
     const down = this.m_mouseDown;
     const notDragged = down && Math.abs(e.clientX - down.x) < 5 && Math.abs(e.clientY - down.y) < 5;
-    if (link && !e.shiftKey && 1 === e.detail && notDragged) {
+    // Ctrl+クリックで開く設定（mdew のメニュー「表示」→「リンクの開き方」）の時は、Ctrl を押していなければ開かない
+    const needsCtrl = !!(this.m_handlers.linkNeedsCtrl && this.m_handlers.linkNeedsCtrl());
+    if (link && !e.shiftKey && 1 === e.detail && notDragged && (!needsCtrl || e.ctrlKey)) {
       // 文中にそのまま書いたメールアドレス・URL のリンク（data-bare）は、書き直されていても今の文字で開く
       this.m_handlers.onOpenLink(linkTarget(link));
       return;
@@ -1832,6 +1897,10 @@ export class Editor {
       items.push({ label: t('画像を開く'), run: () => this.m_handlers.onOpenImage(src) });
       // 画像のサイズ（元の画像の大きさに対する割合。100% は大きさの指定を外す）
       if (!this.m_readOnly) items.push(this.imageSizeMenuItem(e.target));
+      // 画像を保存…（別の場所にファイルとして保存する。mde と同じ）・画像を削除
+      if (this.m_handlers.onSaveImage) items.push({ label: t('画像を保存…'), run: () => this.m_handlers.onSaveImage(src) });
+      const img = e.target;
+      if (!this.m_readOnly) items.push({ label: t('画像を削除'), run: () => this.deleteImage(img) });
       items.push(null);
     }
     const linkItem = this.linkMenuItem(e.target);
@@ -1861,10 +1930,17 @@ export class Editor {
       items.push({ label: t(FORMATS[name].label), key: FORMATS[name].key, checked: state.active, disabled: !state.enabled,
         run: () => this.applyFormat(name) });
     }
+    // 通常表記に戻す（選んだ範囲の文字の書式をすべて外す。mde と同じ）
+    items.push({ label: t('通常表記に戻す'), disabled: !this.canClearFormatting(), run: () => this.clearFormatting() });
     // リンクにする（mde と同じ。URL を入力するダイアログはホスト側で出す）。選んだ範囲は、URL が届くまで覚えておく
     const linkRange = this.linkableRange();
     items.push({ label: t('リンクにする…'), disabled: !linkRange, run: () => this.m_handlers.onMakeLink(linkRange) });
     const cell = e.target.closest && e.target.closest('td,th');
+    // コードブロックの上：コードブロック全体を、「```」の行も含めた Markdown の形でコピーする（mde と同じ）
+    const pre = e.target.closest && e.target.closest('pre');
+    if (pre && this.m_root.contains(pre)) {
+      items.push(null, { label: t('コードブロック全体をコピー（```込み）'), run: () => writeClipboard({ text: serializeBlock(pre, {}) }) });
+    }
     if (!cell || !this.m_root.contains(cell)) {
       // 見出し・表を挿入（mde と同じ。表のセルの上では出さない）。対象は右クリックした段落
       const block = this.contextBlock(e.target);
@@ -1910,9 +1986,91 @@ export class Editor {
       );
     }
     items.push(null, { label: t('すべて選択'), key: 'Ctrl+A', run: () => this.selectAll() });
+    // フォルダ・アウトラインの表示の切り替え（mdew。mde と同じ）
+    if (this.m_handlers.paneMenuItems) items.push(null, ...this.m_handlers.paneMenuItems());
     items.push(null, { label: t('ソースモードに切り替え'), run: () => this.m_handlers.onToggleSource() });
     if (this.m_handlers.onOpenHelp) items.push(null, { label: t('ヘルプを開く'), run: () => this.m_handlers.onOpenHelp() });
     showMenu(e.clientX, e.clientY, items, (a_item) => a_item.run());
+  }
+
+  /**
+   * 右クリックの「通常表記に戻す」を使えるか（文字を選んでいて、コードブロック・解釈できない部分の中でない時）。
+   * @returns {boolean}
+   */
+  canClearFormatting() {
+    const sel = getSelection();
+    if (this.m_readOnly || !sel.rangeCount || sel.isCollapsed) return false;
+    if (!this.m_root.contains(sel.anchorNode) || !this.m_root.contains(sel.focusNode)) return false;
+    const elementOf = (a_node) => (3 === a_node.nodeType ? a_node.parentElement : a_node);
+    return !elementOf(sel.anchorNode).closest('pre,.md-raw') && !elementOf(sel.focusNode).closest('pre,.md-raw');
+  }
+
+  /**
+   * 右クリックの「通常表記に戻す」：選んだ範囲の文字の書式（太字・斜体・下線・取り消し線・インラインコード・ハイライト）を
+   * すべて外す（mde と同じ。リンクはそのまま）。太字等はブラウザ標準の「書式を外す」で、範囲の一部だけにかかった書式も
+   * 範囲の分だけ外す。取り消し線・ハイライト・インラインコードは、範囲にかかった要素ごと外す。
+   */
+  clearFormatting() {
+    if (!this.canClearFormatting()) return;
+    this.checkpoint('edit');
+    const sel = getSelection();
+    document.execCommand('styleWithCSS', false, false);
+    document.execCommand('removeFormat');
+    if (sel.rangeCount) {
+      const range = sel.getRangeAt(0);
+      const block = (3 === range.commonAncestorContainer.nodeType ? range.commonAncestorContainer.parentElement : range.commonAncestorContainer);
+      const scope = block.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote') || this.m_root;
+      for (const el of [...scope.querySelectorAll('del,s,strike,mark,code,b,strong,i,em,u')]) {
+        if (!el.closest('pre') && range.intersectsNode(el)) el.replaceWith(...el.childNodes);
+      }
+      // 範囲の端が書式の要素の中にあった場合（範囲の外側の要素は上で外れない）
+      for (const node of [range.startContainer, range.endContainer]) {
+        const el = (3 === node.nodeType ? node.parentElement : node).closest('del,s,strike,mark,code,b,strong,i,em,u');
+        if (el && this.m_root.contains(el) && !el.closest('pre')) el.replaceWith(...el.childNodes);
+      }
+    }
+    this.changed();
+  }
+
+  /**
+   * 右クリックの「画像を削除」：画像を文書から取り除く（mde と同じ。画像だけのリンクは、リンクごと取り除く）。
+   * @param {HTMLImageElement} a_img 画像
+   */
+  deleteImage(a_img) {
+    if (!this.m_root.contains(a_img)) return;
+    this.checkpoint('edit');
+    const link = a_img.parentElement && a_img.parentElement.closest('a');
+    if (link && this.m_root.contains(link) && '' === link.textContent.trim() && 1 === link.querySelectorAll('img').length) {
+      link.remove();
+    } else {
+      a_img.remove();
+    }
+    this.changed();
+  }
+
+  /**
+   * 画像のファイルのドロップ：ドロップした位置に、貼り付けた画像と同じく挿入する（ホストが一時フォルダに保存し、保存した時に
+   * 文書のフォルダへ移す。onPasteImage）。画像でないファイルは何もしない。
+   * @param {DragEvent} e
+   */
+  onDropFiles(e) {
+    const files = e.dataTransfer ? [...e.dataTransfer.files] : [];
+    if (!files.length) return;
+    e.preventDefault();
+    if (this.m_readOnly) return;
+    const images = files.filter((f) => f.type.startsWith('image/'));
+    if (!images.length) return;
+    const range = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
+    if (range && this.m_root.contains(range.startContainer)) {
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    for (const file of images) {
+      const sel = getSelection();
+      this.m_pasteRange = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      this.m_handlers.onPasteImage(file);
+    }
   }
 
   /**

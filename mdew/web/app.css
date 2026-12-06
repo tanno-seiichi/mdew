@@ -19,6 +19,7 @@
   --code-bg: #f8f8f8;
   --code-block-bg: #f8f8f8;
   --code-border: #ccd0d4;
+  --code-block-border: #c8ccd1; /* コードブロックの枠線は、表の枠線と同じ色（mde と同じ） */
   /* 文字の色（本文・メニュー・ステータスバー等）。メニュー「表示」→「文字の色」で切り替える（main.js の setTextColor）：
      「くっきりした色」（既定）はほぼ黒、「目にやさしい色」（body.text-soft）は少し薄い灰色（線が細く見える） */
   --text: #1c1c1c;
@@ -132,7 +133,7 @@ body.full-width #doc :is(th, td) { overflow-wrap: anywhere; min-width: 0; }
 }
 :is(#doc, #print-doc) pre {
   font-family: var(--code-font); font-size: var(--code-block-font-size); line-height: var(--code-block-line-height);
-  color: var(--code-text); background: var(--code-block-bg); border: 1px solid var(--code-border); border-radius: 3px;
+  color: var(--code-text); background: var(--code-block-bg); border: 1px solid var(--code-block-border); border-radius: 3px;
   padding: 8px 16px; margin: 0 0 0.8em; white-space: pre-wrap;
 }
 :is(#doc, #print-doc) pre code { background: none; border: none; padding: 0; font-size: inherit; }
@@ -339,6 +340,8 @@ body.resizing { cursor: col-resize; user-select: none; }
   #print-doc :is(h1, h2, h3, h4, h5, h6) { break-after: avoid; }
   #print-doc :is(img, tr) { break-inside: avoid; }
   #print-doc pre { white-space: pre-wrap; }
+  /* 「表のヘッダ行をページ毎に表示する」をオフにした時は、表の見出しの行を最初のページにだけ出す（main.js の setPdfRepeatHeader） */
+  body.pdf-no-repeat-header #print-doc thead { display: table-row-group; }
 }
 
 /* ===== ダークテーマ（メニュー「表示」→「テーマ」・Windows の設定で暗い配色の時。ホストが theme で知らせる。main.js の applyTheme・
@@ -355,6 +358,7 @@ body.theme-dark {
   --code-bg: color-mix(in srgb, var(--bg) 85%, #ffffff);
   --code-block-bg: color-mix(in srgb, var(--bg) 90%, #ffffff);
   --code-border: #4a4a4f;
+  --code-block-border: #4f4f55; /* 表の枠線と同じ色 */
   --rule: #4a4a4f; /* 見出しの下・横線・引用の線 */
   --selection-bg: #264f78;
   --link: #4daafc;
@@ -437,7 +441,7 @@ body.theme-dark #statusbar .status-btn:hover { border-color: var(--line); }
   body.theme-dark {
     color-scheme: light; background: #ffffff;
     --text: #1c1c1c; --vscode-text: #000000; --line: #dddfe2; --pane-bg: #f6f7f9;
-    --code-bg: #f8f8f8; --code-block-bg: #f8f8f8; --code-border: #ccd0d4; --selection-bg: #c8d6e8;
+    --code-bg: #f8f8f8; --code-block-bg: #f8f8f8; --code-border: #ccd0d4; --code-block-border: #c8ccd1; --selection-bg: #c8d6e8;
     --link: #0b62c4; --vscode-separator: #d1d1d1;
   }
   body.theme-dark.text-soft { --text: #333333; --vscode-text: #333333; --link: #4183c4; }

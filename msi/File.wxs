@@ -97,9 +97,10 @@
 		<!-- サードパーティライブラリ（WebView2、上記参照）のライセンス表示 -->
 		<Component Id="ThirdPartyNotices"><File Source="THIRD-PARTY-NOTICES.txt" /></Component>
 
-		<!-- Readme（ヘルプ→「Readmeを開く」・F1で開く。mdew.csprojのビルド設定により、ビルド出力
+		<!-- Readme（ヘルプ→「Readmeを開く」・F1で開く。英語の README.md と日本語の README.ja.md。mdew.csprojのビルド設定により、ビルド出力
 		     フォルダ（mdew.exe等と同じ場所）へコピーされたものをそのまま同梱する）。 -->
 		<Component Id="Readme.md.Component" Directory="INSTALLFOLDER" Guid="*"><File Source="README.md" /></Component>
+		<Component Id="Readme.ja.md.Component" Directory="INSTALLFOLDER" Guid="*"><File Source="README.ja.md" /></Component>
 
 		<!-- スタートメニューショートカット -->
 		<Component Id="StartMenuShortcutComponent" Directory="ProgramMenuDir" Guid="*">

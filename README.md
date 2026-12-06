@@ -1,412 +1,456 @@
-# mdew（インライン編集に対応したシンプルな Markdown エディタ）
+# mdew (a simple Markdown editor with inline editing)
 
-mdew は、Markdown ファイルをプレビューと同じ見た目のまま直接編集できる、Windows デスクトップ用の
-Markdown エディタです。編集用とプレビュー用の画面が分かれていないので、書式が実際にどう見えるかを
-確認しながら、そのまま書き進められます。mde と同じ使い方で、画面を HTML（Microsoft Edge WebView2）で
-作り直したものです。
+English | [Japanese](README.ja.md)
 
-このドキュメントは、mdew を初めて使う方向けのガイドです。
+mdew is a Markdown editor for the Windows desktop that lets you edit Markdown files directly, in the same look as
+the preview. There is no separate editing screen and preview screen, so you can keep writing while you see how
+the formatting actually looks. It is used in the same way as mde, with the screen rebuilt in HTML (Microsoft Edge
+WebView2).
 
-## 目次
+This document is a guide for people who are new to mdew.
 
-- [起動](#起動)
-- [画面の見方](#画面の見方)
-- [基本操作](#基本操作)
-- [書式の書き方](#書式の書き方)
-- [表（テーブル）](#表テーブル)
-- [Excel・他のアプリとの連携](#excel他のアプリとの連携)
-- [画像](#画像)
-- [リンク](#リンク)
-- [フォルダビュー](#フォルダビュー)
-- [アウトライン](#アウトライン)
-- [検索と置換](#検索と置換)
-- [ソースモード](#ソースモード)
-- [PDF への書き出し](#pdf-への書き出し)
-- [ショートカット一覧](#ショートカット一覧)
-- [困ったときは](#困ったときは)
-- [ライセンス](#ライセンス)
+## Contents
 
-## 起動
+- [Starting mdew](#starting-mdew)
+- [The screen](#the-screen)
+- [Basic operations](#basic-operations)
+- [Formatting](#formatting)
+- [Tables](#tables)
+- [Working with Excel and other apps](#working-with-excel-and-other-apps)
+- [Images](#images)
+- [Links](#links)
+- [Folder view](#folder-view)
+- [Outline](#outline)
+- [Find and replace](#find-and-replace)
+- [Source mode](#source-mode)
+- [Exporting to PDF](#exporting-to-pdf)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
 
-インストーラー（`mdew.msi`）でインストールすると、スタートメニューに「mdew」が登録されます。インストールの途中で
-選ぶと、エクスプローラーの右クリックメニューに「mdew で開く」も追加されます（.md ファイルを選んだ時と、フォルダの
-何もない場所を右クリックした時）。インストールせずに、ビルドした `mdew.exe` を直接実行しても起動します。
+## Starting mdew
 
-mdew の実行には、次の2つが必要です（どちらも同梱していません）。
+When you install mdew with the installer (`mdew.msi`), "mdew" is added to the Start menu. If you choose it during
+the installation, "Open with mdew" is also added to the right-click menu of File Explorer (when you select a .md
+file, and when you right-click an empty area inside a folder). You can also start mdew without installing it, by
+running the built `mdew.exe` directly.
 
-- **.NET 10 Desktop Runtime**：入っていない場合は、起動しようとした時に「.NET をインストールしてください」という
-  案内が表示されます（.NET 自体の標準の機能です）。案内に従ってインストールしてから、もう一度起動してください。
-- **Microsoft Edge WebView2 ランタイム**：Windows 11 には最初から入っています。
+mdew needs the following two (neither is included):
 
-起動時の引数に Markdown ファイルのパスを渡すと、そのファイルを開いた状態で起動します。フォルダのパスを渡すと、
-そのフォルダをフォルダビューに開いて、直下の最初のファイルを開きます。デスクトップのショートカットのリンク先
-（プロパティの「リンク先」欄）にパスを書き足しておけば、そのショートカットから特定のファイル・フォルダを
-すぐに開けます。
+- **.NET 10 Desktop Runtime**: if it is missing, a message asking you to install .NET appears when you try to start
+  mdew (this is a standard feature of .NET itself). Install it as instructed, then start mdew again.
+- **Microsoft Edge WebView2 Runtime**: Windows 11 already has it.
 
-2回目以降の起動では、ウィンドウの位置・大きさ（最大化していたか）、アウトライン・ステータスバーを表示するか、
-アウトライン・フォルダビューの幅、段落中の改行の表示を、前回終了した時と同じにします。
+If you start mdew with the path of a Markdown file as a command-line argument, mdew opens that file. If you pass the
+path of a folder, mdew opens that folder in the folder view and opens the first file directly inside it. If you add
+a path to the target of a desktop shortcut (the "Target" box in its properties), you can quickly open that file or
+folder from the shortcut.
 
-## 画面の見方
+The first time you start mdew, the outline and the status bar are hidden (you can show them from the "View" menu),
+the text fits the width of the editor pane, and the text color is "Easy on the Eyes" (the same as mde).
+From the second time on, mdew restores the window position and size (and whether it was maximized), whether the
+outline and the status bar are shown, the widths of the outline and the folder view, and how line breaks in
+paragraphs are shown, as they were when you last closed it.
 
-- **メニューバー**（上端）：「ファイル」「表示」のメニュー、「検索と置換」のボタン、「ヘルプ」のメニュー
-  （「Readmeを開く」でこの文書を新しいウィンドウで開きます。F1 キーでも開けます）。
-- **フォルダビュー**（左端）：「ファイル」→「フォルダを開く...」で開いたフォルダの中の Markdown ファイルの一覧。
-  フォルダを開いた時だけ表示されます。
-- **アウトライン**：今開いているファイルの見出しの一覧。クリックすると、その見出しの位置へ移動します。
-- **編集領域**（右側の大部分）：文章を書く場所。ここに表示されている内容がそのまま保存されます。
-- **ステータスバー**（下端）：左端の「フォルダを隠す／表示」「アウトラインを隠す／表示」のボタンで、フォルダビュー・
-  アウトラインの表示・非表示をワンクリックで切り替えられます（「フォルダ」のボタンは、フォルダを開いている時だけ
-  表示されます）。その右の「ソースを表示」（ソースモードでは「Markdownを表示」）のボタンで、ソースモードと
-  通常の表示を切り替えられます。リンクの上にマウスを乗せた時は、リンク先を表示します。
+## The screen
 
-ペインの境界をドラッグすると、フォルダビュー・アウトラインの幅を変えられます（境界をダブルクリックすると
-元の幅に戻ります）。メニュー「表示」で、フォルダビュー・アウトライン・ステータスバーの表示・非表示を
-切り替えられます（表示している時は ✓ が付きます）。
+- **Menu bar** (top): the "File" and "View" menus, the "Find and Replace" button, and the "Help" menu ("Open
+  Readme" opens this document in a new window; you can also press F1).
+- **Folder view** (left): the list of Markdown files in the folder you opened with "File" → "Open Folder...". It is
+  shown only when a folder is open.
+- **Outline**: the list of headings in the open file. Click a heading to jump to it.
+- **Editing area** (most of the right side): where you write. What you see here is what is saved.
+- **Status bar** (bottom): the "Hide Folder / Show Folder" and "Hide Outline / Show Outline" buttons on the left
+  show or hide the folder view and the outline with one click (the folder button appears only when a folder is
+  open). The "Show Source" button to their right ("Show Markdown" in source mode) switches between source mode
+  and the normal view. When you rest the mouse pointer on a link, its URL is shown here.
 
-文書の表示倍率は、メニュー「表示」の「拡大」「縮小」「100%に戻す」、または **Ctrl+マウスホイール**
-（編集領域の上で）で変えられます（48%・57%・69%・83%・100%・120%・144%・172%・207%・248% から選びます。今の倍率はメニュー「表示」に表示されます）。文字・画像を
-まとめて拡大・縮小します。メニュー・アウトライン等の大きさは変わりません。倍率は次回起動時も同じになります。
+Drag the border of a pane to change the width of the folder view or the outline (double-click the border to go back
+to the original width). In the "View" menu, you can show or hide the folder view, the outline, and the status bar
+(✓ marks the ones that are shown). You can also switch them with "Show Folder" and "Show Outline" in the
+right-click menu of the editing area.
 
-本文の幅は、メニュー「表示」の「本文の幅」で切り替えられます。「読みやすい幅にする（最大 884px）」（既定）では、
-ウィンドウを広げても本文は最大 884px の幅で中央に表示します。「編集ペインの幅に合わせる」では、編集領域の幅いっぱいに
-表示します（列の多い表を広く表示したい時等）。切り替えは次回起動時も同じになります。
+You can change the zoom level of the document with "View" → "Zoom In", "Zoom Out", "Reset to 100%", or with
+**Ctrl+mouse wheel** (over the editing area). The zoom level is one of 48%, 57%, 69%, 83%, 100%, 120%, 144%, 172%,
+207%, and 248%, and the current level is shown in the "View" menu. Text and images are zoomed together. The menus,
+the outline, and so on keep their size. The zoom level is kept the next time you start mdew.
 
-文書の見た目は、メニュー「表示」の「表示スタイル」で切り替えられます。「GitHubスタイル」（既定）と、Visual Studio Code
-の Markdown のプレビューに似せた「VSCodeスタイル」（Segoe UI の 14px、見出しの下の淡い線、下線なしのリンク、赤い字の
-コード、縦の線の無い表等）があります。ソースモードの文字・PDF への書き出しも、選んだ見た目になります。切り替えは
-次回起動時も同じになります。
+You can change the text width with "View" → "Text Width". With "Readable Width (Max 884px)", the text is shown in
+the center at most 884px wide, however wide the window is. With "Fit to the Editor Width" (the initial setting), the
+text fills the width of the editing area (useful for tables with many columns). The choice is kept the next time
+you start mdew.
 
-文字の色は、メニュー「表示」の「文字の色」で切り替えられます。「くっきりした色」（既定。ほぼ黒）と、少し薄い灰色で
-線が細く見える「目にやさしい色」があります。本文・ソースモード・メニュー・ステータスバーの文字の色がまとめて変わります。
-切り替えは次回起動時も同じになります。
+You can change the look of the document with "View" → "Display Style": "GitHub Style" (default) or "VS Code
+Style", which looks like the Markdown preview of Visual Studio Code (14px Segoe UI, a light line under headings,
+links without underlines, inline code in red, tables without vertical lines, and so on). Source mode and PDF
+export also use the style you choose. The choice is kept the next time you start mdew.
 
-画面の明るさ（ライト・ダーク）は、メニュー「表示」の「テーマ」で切り替えられます。「Windows の設定に合わせる」（既定。
-Windows の「個人用設定」→「色」→「既定のアプリ モード」と同じにし、Windows の設定を変えるとすぐに切り替わります）・
-「ライト」・「ダーク」があります。ダークでは、編集領域・メニュー・検索と置換などのウィンドウ・タイトルバーが暗い色になります
-（PDF への書き出しは、明るい色のままです）。切り替えは次回起動時も同じになります。
+You can change the text color with "View" → "Text Color": "Sharp" (almost black) or "Easy on the Eyes"
+(the initial setting; a slightly lighter gray that looks thinner). The color of the text in the document, source
+mode, the menus, and the status bar changes together. The choice is kept the next time you start mdew.
 
-画面の文字（メニュー・右クリックのメニュー・ダイアログ等）の言語は、メニュー「表示」の「言語」で、「日本語」と
-「English」を切り替えられます。最初は Windows の表示言語に合わせます（日本語以外は英語）。一度切り替えると、
-次回からはその言語で起動します（ほかのウィンドウも、手前に来た時に同じ言語になります）。この README は日本語だけです。
+You can switch between light and dark with "View" → "Theme": "Use Windows Setting" (default; follows Windows
+"Personalization" → "Colors" → "Choose your default app mode", and switches as soon as you change the Windows
+setting), "Light", or "Dark". In dark mode, the editing area, the menus, windows such as Find and Replace, and the
+title bar are dark (PDF export stays light). The choice is kept the next time you start mdew.
 
-開いているファイルの名前は、タイトルバーに表示されます。保存していない変更がある時は、名前の先頭に「*」が
-付きます。フォルダを開いている時（「フォルダを開く...」・「最近使ったフォルダ」・エクスプローラーの「mdewで開く」）は、
-「[Desktop] Sample.md - mdew v0.1.7.0」のように、名前の前にフォルダの名前も表示します（ファイルを開いていない時は
-「[Desktop] - mdew v0.1.7.0」）。
+You can switch the language of the screen (menus, right-click menus, dialogs, and so on) between "日本語" and
+"English" with "View" → "Language". At first, mdew follows the Windows display language (English unless it is
+Japanese). Once you switch, mdew starts in that language from then on (other windows also switch when they come to
+the front). "Help" → "Open Readme" (F1) also opens the README in the language of the screen (this document in
+English, the Japanese version `README.ja.md` in Japanese).
 
-## 基本操作
+The name of the open file is shown in the title bar. When there are unsaved changes, `*` is added at the start of
+the name. When a folder is open ("Open Folder...", "Recent Folders", or "Open with mdew" in File Explorer), the
+folder name is shown before the file name, as in `[Desktop] Sample.md - mdew v0.1.7.0` (`[Desktop] - mdew v0.1.7.0`
+when no file is open).
 
-| 操作 | 方法 |
+## Basic operations
+
+| Operation | How |
 |---|---|
-| 新規作成（新しいウィンドウ） | メニュー「ファイル」→「新規」、または `Ctrl+N` |
-| ファイルを開く | メニュー「ファイル」→「開く」、または `Ctrl+O` |
-| 最近使ったファイルを開く | メニュー「ファイル」→「最近使ったファイル」から選ぶ |
-| 最近使ったフォルダを開く | メニュー「ファイル」→「最近使ったフォルダ」から選ぶ |
-| フォルダを開く | メニュー「ファイル」→「フォルダを開く...」 |
-| 上書き保存 | メニュー「ファイル」→「保存」、または `Ctrl+S` |
-| 名前を付けて保存 | メニュー「ファイル」→「名前を付けて保存」、または `Ctrl+Shift+S` |
-| すべて保存 | メニュー「ファイル」→「すべて保存」（フォルダを開いている時に、変更したファイルをまとめて保存する） |
-| PDF に書き出す | メニュー「ファイル」→「PDFに書き出し…」、または `Ctrl+P` |
-| ウィンドウを閉じる | メニュー「ファイル」→「閉じる」、または `Ctrl+W` |
-| 元に戻す・やり直し | `Ctrl+Z`・`Ctrl+Y` |
+| New (new window) | "File" → "New", or `Ctrl+N` |
+| Open a file | "File" → "Open", or `Ctrl+O` |
+| Open a recent file | Choose it from "File" → "Recent Files" |
+| Open a recent folder | Choose it from "File" → "Recent Folders" |
+| Open a folder | "File" → "Open Folder..." |
+| Save | "File" → "Save", or `Ctrl+S` |
+| Save as | "File" → "Save As", or `Ctrl+Shift+S` |
+| Save all | "File" → "Save All" (when a folder is open, saves all the changed files at once) |
+| Export to PDF | "File" → "Export to PDF…", or `Ctrl+P` |
+| Close the window | "File" → "Close", or `Ctrl+W` |
+| Open the file you had open before / after | `Ctrl+←` / `Ctrl+→` (goes back and forward through the files you opened in this window, like "Back" and "Forward" in a browser) |
+| Undo / redo | `Ctrl+Z` / `Ctrl+Y` |
 
-「新規」は、新しいウィンドウを開きます（今のウィンドウの内容はそのまま残ります）。
+"New" opens a new window (the current window stays as it is).
 
-メニューの「開く」「最近使ったファイル」「フォルダを開く...」「最近使ったフォルダ」（`Ctrl+O` も）は、今のウィンドウで
-フォルダやファイルを開いている時や、何か書いてある時は、新しいウィンドウで開きます（今のウィンドウの内容は
-そのまま残ります）。何も書いていない新しいウィンドウでは、そのウィンドウで開きます。今のウィンドウで開いている
-ファイル・フォルダそのものを選んだ時は、新しいウィンドウは開きません。
+"Open", "Recent Files", "Open Folder...", and "Recent Folders" in the menu (and `Ctrl+O`) open the file or folder in
+a new window when the current window has a file or folder open or contains some text (the current window stays as
+it is). In a new window with nothing written in it, they open in that window. If you choose the file or folder that
+is already open in the current window, no new window opens.
 
-保存していない変更がある状態でウィンドウを閉じると、「閉じる前に保存しますか？」の確認が表示されます。
-「はい」で保存してから閉じ、「いいえ」で保存せずに閉じ、「キャンセル」で閉じるのをやめます。
+If you close a window that has unsaved changes, "Save before closing?" appears. "Yes" saves and closes, "No" closes
+without saving, and "Cancel" keeps the window open.
 
-メニュー「ファイル」→「最近使ったファイル」には、最近開いた・保存したファイルが、新しい順に 10 個まで
-フルパスで表示されます。クリックするとそのファイルを開きます。ファイルが移動・削除されている場合は、その旨が
-表示され、一覧からも取り除かれます。「履歴をクリア」で一覧を空にできます。一覧は、ほかのウィンドウとも
-共通です。mdew で開いた・保存したファイルは、Windows の「最近使ったもの」にも登録され、タスクバーの mdew の
-アイコンを右クリックした時の一覧（「最近使ったもの」）や、エクスプローラーの「最近使ったファイル」にも表示されます。
+"File" → "Recent Files" lists up to 10 files you opened or saved recently, newest first, with their full paths.
+Click one to open it. If a file has been moved or deleted, mdew tells you so and removes it from the list. "Clear
+History" empties the list. The list is shared with other windows. Files you open or save in mdew are also added to
+Windows' recent items, so they appear when you right-click the mdew icon on the taskbar (under "Recent") and in File
+Explorer's recent files.
 
-メニュー「ファイル」→「最近使ったフォルダ」には、「フォルダを開く...」で開いたフォルダが、同じように新しい順に
-10 個まで表示されます。クリックすると、そのフォルダをフォルダビューに開きます。このフォルダの一覧は、タスクバーの
-mdew のアイコンを右クリックした時の一覧にも、「最近使ったフォルダ」として（「最近使ったもの」のファイルの上に）
-表示されます。選ぶと、そのフォルダを開いた mdew が起動します。
+"File" → "Recent Folders" lists up to 10 folders you opened with "Open Folder...", newest first, in the same way.
+Click one to open it in the folder view. These folders also appear under "Recent Folders" (above the files under
+"Recent") when you right-click the mdew icon on the taskbar. Choosing one starts mdew with that folder open.
 
-### 編集していない部分はそのまま保存される
+### Parts you did not edit are saved as they are
 
-mdew は、見出し・段落・箇条書き・表・コードブロックといったまとまり（ブロック）ごとに、実際に編集した
-ブロックだけを保存時に書き直します。触っていない部分は、読み込んだ時の書き方（余白や改行の位置など）が
-そのまま保たれます。そのため、開いて保存しただけで差分だらけになる、といったことが起きにくくなっています。
+mdew rewrites only the blocks (headings, paragraphs, lists, tables, code blocks, and so on) that you actually
+edited. The parts you did not touch keep the way they were written when the file was loaded (spacing, line break
+positions, and so on). This means that opening and saving a file does not fill it with changes.
 
-## 書式の書き方
+## Formatting
 
-編集領域に、見た目そのままで書式が反映されます。
+Formatting is shown as it looks, right in the editing area.
 
-| 書きたいもの | 入力方法 |
+| What you want | How to type it |
 |---|---|
-| 見出し | 行頭で `#` に続けてスペース（`#`〜`######` で見出し1〜6） |
-| 引用 | 行頭で `>` に続けてスペース |
-| 太字 | `**太字にしたい文字**`、または文字を選んで `Ctrl+B` |
-| 斜体 | `*斜体にしたい文字*`、または文字を選んで `Ctrl+I` |
-| 取り消し線 | `~~取り消し線にしたい文字~~`、または文字を選んで `Alt+Shift+5` |
-| 下線 | 文字を選んで `Ctrl+U`（保存すると `<u>…</u>` になります） |
-| ハイライト | `==ハイライトしたい文字==` |
-| インラインコード | `` `コードにしたい文字` ``、または文字を選んで `` Ctrl+Shift+` ``（日本語キーボードでは `Ctrl+Shift+@` の位置） |
-| 箇条書き | 行頭で `-`（`*`・`+` でも可）に続けてスペース |
-| 番号付きリスト | 行頭で `1.` のように数字＋ピリオドに続けてスペース（`1)` のような閉じかっこでも可。`3.` のように 1 以外の数字で始めると、その番号から始まるリストになります） |
-| チェックボックス | 箇条書きの項目の先頭、または表のセル（見出しの行以外）の先頭で `[ ]`（未チェック）または `[x]`（チェック済み）に続けてスペース（表のセルでは、スペースは無くてもよい） |
-| 水平線 | `---`（`***`・`___` でも可）と入力して Enter |
-| コードブロック | 行頭で `` ``` ``（`~~~` でも可。言語名を続けてもよい：`` ```csharp ``）と入力して Enter |
-| 表 | `|見出し1|見出し2|` のように入力して Enter |
-| リンク | `[表示する文字](URL)`、または `<https://...>` |
-| メールアドレスのリンク | `<name@example.com>` |
+| Heading | `#` followed by a space at the start of a line (`#` to `######` for heading 1 to 6) |
+| Quote | `>` followed by a space at the start of a line |
+| Bold | `**text to make bold**`, or select text and press `Ctrl+B` |
+| Italic | `*text to make italic*`, or select text and press `Ctrl+I` |
+| Strikethrough | `~~text to strike through~~`, or select text and press `Alt+Shift+5` |
+| Underline | Select text and press `Ctrl+U` (saved as `<u>…</u>`) |
+| Highlight | `==text to highlight==` |
+| Inline code | `` `text to show as code` ``, or select text and press `` Ctrl+Shift+` `` (`Ctrl+Shift+@` on a Japanese keyboard) |
+| Bulleted list | `-` (or `*` or `+`) followed by a space at the start of a line |
+| Numbered list | A number and a period followed by a space at the start of a line, such as `1.` (a closing parenthesis such as `1)` also works; starting with a number other than 1, such as `3.`, starts the list from that number) |
+| Check box | `[ ]` (unchecked) or `[x]` (checked) followed by a space at the start of a list item, or at the start of a table cell (except in the header row; in a table cell, the space is optional) |
+| Horizontal line | `---` (or `***` or `___`), then Enter |
+| Code block | `` ``` `` at the start of a line (or `~~~`; you can add a language name: `` ```csharp ``), then Enter |
+| Table | Type `|Heading 1|Heading 2|`, then Enter |
+| Link | `[text to show](URL)` or `<https://...>` |
+| Link for an email address | `<name@example.com>` |
 
-これらの記号は、閉じ側の記号を打ち終えた時点で、見た目の書式に変換されます。保存する時には、元の Markdown の
-記法に戻ります。
+These marks turn into formatting as soon as you finish typing the closing mark. When the file is saved, they are
+written back as Markdown.
 
-文字を選んで右クリックすると、太字・斜体・下線・取り消し線・インラインコード・ハイライトを、メニューから
-設定・解除できます（設定されている書式には ✓ が付きます）。
+Select text and right-click to turn bold, italic, underline, strikethrough, inline code, and highlight on or off
+from the menu (the formatting the text already has is marked with ✓). "Plain Text" removes all the formatting from
+the selected text.
 
-文字を選んで右クリック→「リンクにする…」で、リンク先の URL を入力して、選んだ文字をリンクにできます。
+Select text and right-click → "Make Link…" to enter a URL and turn the selected text into a link.
 
-右クリック→「ページトップに戻る」で、文書の先頭を表示します（カーソルも先頭に移ります）。ソースモードでも使えます。
+Right-click → "Back to Top" shows the top of the document (the cursor also moves to the top). It also works in
+source mode.
 
-段落・見出しの上で右クリック→「見出し」から、見出しのレベル（見出し1〜6）を変えたり、本文に戻したりできます
-（今のレベルには ✓ が付きます）。
+Right-click a paragraph or heading → "Heading" to change the heading level (heading 1 to 6) or turn it back into a
+normal paragraph (the current level is marked with ✓).
 
-### 箇条書き・リストの操作
+### Lists
 
-- 項目の途中で **Enter**：次の項目を追加
-- 項目の途中で **Shift+Enter**：項目の中で改行（新しい項目にはなりません）
-- **Tab**：字下げ（入れ子のリストにする）
-- **Shift+Tab**：字下げを戻す
-- 空の項目で **Enter**：リストから抜ける（入れ子の項目なら、1段上に戻ります）
-  - リストの途中で1段上に戻ると、後ろの項目はその項目の入れ子になります（Markdown の決まり）。戻った項目に文字を
-    書けば、その下に後ろの項目が並びます。空のままにしたい時は、その空の行で **BackSpace** を押すと、元の形に戻ります
-- 入れ子のある項目の先頭で **BackSpace**：項目の文字を1つ上の行につなげ、入れ子の項目も前の項目の下へ移します
-  （Wordと同じ）
+- **Enter** in an item: add the next item
+- **Shift+Enter** in an item: start a new line inside the item (does not make a new item)
+- **Tab**: indent (make a nested list)
+- **Shift+Tab**: remove the indent
+- **Enter** in an empty item: leave the list (in a nested item, go back up one level)
+  - If you go back up one level in the middle of a list, the items after it become nested in that item (this is
+    how Markdown works). When you type text in that item, the following items line up under it. To leave it empty,
+    press **BackSpace** on that empty line to go back to the original shape
+- **BackSpace** at the start of an item that has nested items: join the text of the item to the line above, and
+  move the nested items under the previous item (the same as Word)
 
-チェックボックスはクリックで、チェック・未チェックを切り替えられます。チェックボックスの項目で Enter を押すと、
-次の項目にもチェックボックスが付きます。チェックボックスの項目の先頭で BackSpace を押すと、チェックボックスを外して
-通常の項目に戻ります。
+Click a check box to check or uncheck it. Pressing Enter in a check box item makes the next item a check box item
+too. Pressing BackSpace at the start of a check box item removes the check box and makes it a normal item.
 
-箇条書きの項目の中にも、表を置けます（項目の中で右クリック→「表を挿入…」、または表を貼り付ける）。項目の中の表の
-最後の行で Enter を押すと、次の項目（最後の項目なら、リストの後ろ）へ移ります。表の右下で Enter を押すと次の項目を加え、
-Shift+Enter を押すと、同じ項目の中に行を加えます。項目の間の空行も、そのまま保存されます。
+You can also put a table inside a list item (right-click in the item → "Insert Table…", or paste a table). Pressing
+Enter in the last row of a table in an item moves to the next item (after the list, if it is the last item).
+Pressing Enter at the bottom-right of the table adds the next item, and Shift+Enter adds a line in the same item.
+Blank lines between items are also saved as they are.
 
-表のセル（見出しの行以外）の先頭にも、チェックボックスを置けます。セルの先頭で `[ ]` または `[x]` と打つと
-（後ろのスペースは無くてもかまいません）、チェックボックスになります（ファイルには、セルの先頭の `[ ]`・`[x]` として
-保存されます。GitHub 等の他のアプリでは、`[ ]` の文字のまま表示されます）。セルの先頭で BackSpace を押すと、
-チェックボックスを外します。
+You can also put a check box at the start of a table cell (except in the header row). Type `[ ]` or `[x]` at the
+start of a cell (the space after it is optional) to make a check box (it is saved as `[ ]` or `[x]` at the start
+of the cell; other apps such as GitHub show the `[ ]` characters as they are). Press BackSpace at the start of the
+cell to remove the check box.
 
-### 見出し・引用の操作
+### Headings and quotes
 
-見出しの先頭で BackSpace を押すと、通常の段落に戻ります。引用の先頭で BackSpace を押すと、引用を解除します。
-引用の最後の空の行で Enter を押すと、引用から抜けます。引用の中でも、行頭の `# `・`- `・`1. ` で見出し・リストにできます。
+Pressing BackSpace at the start of a heading turns it into a normal paragraph. Pressing BackSpace at the start of a
+quote removes the quote. Pressing Enter on the last empty line of a quote leaves the quote. Inside a quote, you can
+also start a line with `# `, `- `, or `1. ` to make a heading or a list.
 
-### コードブロックの操作
+### Code blocks
 
-コードブロックの中では、Enter は改行として働きます。**Tab** でタブ文字を入れられます。コードブロックから
-抜けるには、上下の行をクリックしてください。コードブロックの中に貼り付けた文字は、書式にせず、そのまま入ります。
+Inside a code block, the Enter key starts a new line. **Tab** inserts a tab character, and **Shift+Tab** removes one
+level of indentation at the start of the line (one tab or up to four spaces). To leave a code block, click the line
+above or below it. Text you paste into a code block goes in as it is, without formatting.
 
-文字のあるコードブロックの先頭で BackSpace を押しても、前の段落とはつながりません（コードが本文に混ざらないように）。
-空のコードブロックは、BackSpace で消せます。
+Pressing BackSpace at the start of a code block that has text does not join it with the paragraph before it (so the
+code does not get mixed into the text). An empty code block can be removed with BackSpace.
 
-### 貼り付け
+Right-click a code block → "Copy Entire Code Block (with ```)" copies it as Markdown, including the opening and
+closing `` ``` `` and the language name (useful for pasting into other Markdown documents or chats).
 
-ほかのアプリからコピーした文字は、Markdown として読み、見出し・リスト・表・太字などの書式にして貼り付けます。
-Claude などのチャット・Web ページ・Word などからコピーした書式付きの内容は、Markdown の書き方に直して貼り付けます
-（箇条書き・番号付きリスト（入れ子も）・見出し・太字・斜体・取り消し線・リンク・インラインコード・
-コードブロック・引用・表・画像。文字の色や大きさなどの飾りは捨てます）。
-書式にしたくない時は、**Ctrl+Shift+V**（または右クリック→「書式なしで貼り付け」）で、文字のまま貼り付けます。
-コピーした画像は、画像として貼り付けます（[画像](#画像) 参照）。
+### Pasting
 
-表のセルの中に貼り付けた時は、改行をまとめて1行にして貼り付けます（Excel の範囲は、セルの文字を並べて貼り付けます）。
-箇条書きの項目の中に箇条書きを貼り付けると、今の項目の後ろに項目として加えます。
+Text copied from other apps is read as Markdown and pasted as headings, lists, tables, bold, and other formatting.
+Formatted content copied from a chat such as Claude, a web page, Word, and so on is converted into Markdown when you
+paste it (bulleted lists, numbered lists (including nested ones), headings, bold, italic, strikethrough, links,
+inline code, code blocks, quotes, tables, and images; decoration such as text color and size is removed).
+If you do not want formatting, press **Ctrl+Shift+V** (or right-click → "Paste without Formatting") to paste the text as
+it is. Copied images are pasted as images (see [Images](#images)).
 
-### 段落中の改行
+When you paste into a table cell, line breaks are joined into one line (an Excel range is pasted as the cell texts
+side by side). Pasting a list into a list item adds the items after the current item.
 
-ソースの1行の終わり（空行を挟まない、単純な改行）をどう表示するかは、メニュー「表示」→「段落中の改行」で
-選べます。既定は「空行が入るまで改行しない」で、空行を挟まない改行は空白として扱われ、段落は画面の幅で
-折り返して表示されます（VSCode の Markdown プレビューと同じです）。「ソースの通りに改行する」に切り替えると、
-ソースの改行がそのまま見た目の改行になります。どちらの表示でも、保存する内容は変わりません。
-画像だけの行は、どちらの表示でも、前後の行とつなげずにその行だけで表示します。
+### Line breaks in paragraphs
 
-段落の途中で **Shift+Enter** を押すと、その場で改行します（保存すると、ソースの改行になります）。
+You can choose how the end of a source line (a simple line break without a blank line) is shown with "View" → "Line
+Breaks in Paragraphs". The default is "Do Not Break Until a Blank Line": a line break without a blank line is treated as
+a space, and a paragraph wraps at the width of the screen (the same as the VS Code Markdown preview). If you switch
+to "Break Lines as in the Source", each line break in the source is shown as a line break. Either way, what is saved
+does not change. A line that contains only an image is always shown on its own line, without being joined to the
+lines before and after it.
 
-### 空の行（続いた空行）
+Pressing **Shift+Enter** in a paragraph breaks the line there (it is saved as a line break in the source).
 
-ブロックの間の空行が3つ以上続いている所は、空の行を置いて間を空けて表示します（空行3つ・4つで空の行1つ、
-5つ・6つで2つ）。空の行には文字を入力でき、BackSpace で消せます。段落の後ろで Enter を2回押して作った空の行も、
-そのまま保存されます（空の行1つは、空行2つとして保存されます）。GitHub などほかのアプリでは、空行がいくつ続いても、
-段落の区切り1つとして表示されます。
+### Empty lines (several blank lines in a row)
 
-## 表（テーブル）
+Where three or more blank lines separate blocks, mdew shows empty lines there (three or four blank lines show one
+empty line, five or six show two). You can type in an empty line, and remove it with BackSpace. An empty line you
+make by pressing Enter twice after a paragraph is also saved as it is (one empty line is saved as two blank lines).
+Other apps such as GitHub show any number of blank lines as a single paragraph break.
 
-`|見出し1|見出し2|` のように入力して Enter を押すと、表になります（見出しの行と、空の行が1行作られます）。
-右クリック→「表を挿入…」で、行数（見出しの行を含む）と列数を指定して、空の表を作ることもできます（右クリックした
-段落の後ろに作られます。空の段落の上なら、その段落が表になります）。
+## Tables
 
-- **Tab**・**Shift+Tab**：次・前のセルへ移動します（移動先のセルの文字が選ばれます）。最後のセルで Tab を押すと、行を追加します。
-- **Enter**：下のセルへ移動します（最後の行では、表の後ろへ移ります）。
-- **Shift+Enter**：セルの中で改行します（保存すると `<br>` になります）。
-- **↑**・**↓**：セルの中に複数の行がある時は、行の間を移動します。一番上・一番下の行では、上・下のセルへ移動します
-  （表の一番上・一番下の行では、表の前・後ろへ移ります）。表の前・後ろの段落から ↑・↓ で表に入る時も、
-  同じ横の位置のセルへ移ります。
-- **Ctrl+Enter**：下に行を挿入します。
-- 表のセルの上で右クリックすると、行・列の挿入・削除、表をコピー、表を削除ができます。
+Type `|Heading 1|Heading 2|` and press Enter to make a table (a header row and one empty row are created).
+You can also right-click → "Insert Table…" to make an empty table with the number of rows (including the header
+row) and columns you specify (it is created after the paragraph you right-clicked; on an empty paragraph, that
+paragraph becomes the table).
 
-## Excel・他のアプリとの連携
+- **Tab** / **Shift+Tab**: move to the next / previous cell (the text of the cell you move to is selected). Pressing
+  Tab in the last cell adds a row.
+- **Enter**: move to the cell below (in the last row, move to after the table).
+- **Shift+Enter**: start a new line in the cell (saved as `<br>`).
+- **↑** / **↓**: when a cell has several lines, move between the lines. On the top or bottom line, move to the cell
+  above or below (in the top or bottom row of the table, move to before or after the table). When you enter a table
+  with ↑ or ↓ from the paragraph before or after it, the cursor moves to the cell at the same horizontal position.
+- **Ctrl+Enter**: insert a row below.
+- Right-click a table cell to insert or delete rows and columns, copy the table, or delete the table.
 
-- **Excel から貼り付け**：Excel で選んだ範囲をコピーして mdew に貼り付けると、表になります（1つ目の行が
-  見出しの行になります）。範囲の中に画像があれば、画像も一緒に貼り付けます。タブ区切りの文字の貼り付けも、
-  表にします。
-- **Excel へ貼り付け**：右クリック→「Excel用にコピー」で、選んだ見出し・段落・箇条書きの項目などを、Excel で
-  1行1セルに分かれて、太字などの見た目も保ったまま貼り付けられる形でコピーします。表の中では、選んだセルの範囲を
-  コピーします。右クリック→「表をコピー」（表のセルの上）では、表全体を罫線付きでコピーします。
-  画像も一緒に貼り付けられます（画像は一時的なファイルとして書き出すので、コピーしたら早めに貼り付けて
-  ください）。Excel では、画像が下の行の文字に重なって表示されることがあります。
-- **通常のコピー**（`Ctrl+C`）：Word などのほかのアプリには、見出し・表などの書式付きで貼り付けられます。
-  mdew どうし（別のウィンドウ）では、見出し・リスト・表などの書式のまま貼り付けられます。
+## Working with Excel and other apps
 
-## 画像
+- **Pasting from Excel**: copy a range in Excel and paste it into mdew to get a table (the first row becomes the
+  header row). If the range has images, they are pasted too. Tab-separated text is also pasted as a table.
+- **Pasting into Excel**: right-click → "Copy for Excel" copies the selected headings, paragraphs, list items, and
+  so on in a form that Excel pastes as one cell per line, keeping bold and other formatting. In a table, the
+  selected range of cells is copied. Right-click → "Copy Table" (on a table cell) copies the whole table with its
+  borders. Images can be pasted too (images are written out as temporary files, so paste soon after copying). In
+  Excel, an image may overlap the text in the rows below it.
+- **Normal copy** (`Ctrl+C`): other apps such as Word receive headings, tables, and other formatting. Between mdew
+  windows, headings, lists, tables, and so on are pasted with their formatting.
 
-`![説明](images/a.png)` の形のほか、`<img src="images/a.png" width="200">` の形（HTML のタグ）で書いた画像も
-表示します。相対パスの画像は、開いているファイルのフォルダを基準にして表示します。`C:\...` のような絶対パスの
-画像も表示できます。
+## Images
 
-クリップボードにコピーした画像（スクリーンショット等）は、`Ctrl+V` で貼り付けられます。貼り付けた画像は、
-**保存するまでの間は一時フォルダに置かれ**、保存すると、編集中のファイルと同じフォルダの
-`<ファイル名>.images` フォルダへ移ります（同じ名前のファイルがある場合は、連番を付けて重ならないようにします）。
+Images written as `![description](images/a.png)` and images written as `<img src="images/a.png" width="200">` (an
+HTML tag) are both shown. Images with a relative path are shown relative to the folder of the open file. Images
+with an absolute path such as `C:\...` are shown too.
 
-画像をダブルクリックするか、右クリック→「画像を開く」を選ぶと、Windows で関連付けられた既定のアプリ
-（フォト等）でその画像を開きます。
+An image you copied to the clipboard (such as a screenshot) can be pasted with `Ctrl+V`. You can also drag an image
+file from File Explorer and drop it onto the editing area to insert it as an image where you drop it. **Until you
+save, pasted and dropped images are kept in a temporary folder.** When you save, they are moved to the
+`<file name>.images` folder next to the file you are editing (if a file with the same name exists, a number is added
+to avoid a conflict).
 
-画像の表示の大きさは、右クリック→「画像のサイズ」で、元の画像の大きさに対する割合（25%〜200%）で変えられます。
-大きさは `<img src="images/a.png" alt="説明" width="320" />` のように `width` で保存されるので、GitHub・VS Code の
-プレビュー等、ほかのアプリでも同じ大きさで表示されます。「100%（元のサイズ）」を選ぶと大きさの指定を外し、元の
-`![説明](images/a.png)` の形に戻します。`style="zoom:50%;"` で大きさを指定した画像も、その大きさで表示します。
+Double-click an image, or right-click → "Open Image", to open it in the default app associated with it in Windows
+(such as Photos). Right-click → "Save Image…" saves the image file anywhere you like (if a file with the same name
+exists, it is not overwritten; `_1` or a similar number is added to the name). Right-click → "Delete Image" deletes
+the image from the document.
 
-## リンク
+Right-click → "Image Size" changes the display size of an image as a percentage of its original size (25% to
+200%). The size is saved as `width`, as in `<img src="images/a.png" alt="description" width="320" />`, so the image
+has the same size in other apps such as GitHub and the VS Code preview. "100% (Original Size)" removes the size and
+returns the image to the `![description](images/a.png)` form. Images whose size is set with `style="zoom:50%;"`
+are also shown at that size.
 
-リンクは青字＋下線で表示され、**クリック**で開きます（Ctrl は不要です）。リンクの文字を編集する時は、矢印キーで
-カーソルを移動してください。リンクの上にマウスを乗せると、ステータスバーにリンク先が表示されます。
+## Links
 
-- `http://`・`https://`・`mailto:` のリンク：既定のブラウザ・メールソフトで開きます。
-- 文中にそのまま書いたメールアドレス（`name@example.com`）も、mailto のリンクとして表示されます（GitHub と同じ。
-  ファイルには書いたまま、`< >` を付けずに保存されます）。入力した時は、後ろに空白・句読点等を打つか、Enter を
-  押した時にリンクになります。
-- 文中にそのまま書いた URL（`https://example.com` のように `http://`・`https://` で始まるもの）も、同じように
-  リンクとして表示され、ファイルには書いたまま保存されます。URL の後ろの句読点（`.`・`,` 等）や、続けて書いた
-  日本語の文字は、リンクに含めません。入力した時は、後ろに空白・句読点等を打つか、Enter を押した時にリンクになります。
-- `[表示する文字](URL)`・`<https://...>`・`<name@example.com>` と入力すると、閉じ側の記号を打った時にリンクになります。
-- `#見出し` のリンク：文書の中のその見出しへ移動します。
-- 相対パスの Markdown ファイル（`other.md` 等）へのリンク：このウィンドウでそのファイルを開きます。
+Links are shown in blue with an underline, and a **click** opens them (you do not need Ctrl). To edit the text of a
+link, move the cursor with the arrow keys. When you rest the mouse pointer on a link, its URL is shown on the status
+bar.
+If you switch to "Open with Ctrl+Click" with "View" → "Opening Links", a link opens only when you click it while
+holding Ctrl (a click without Ctrl just moves the cursor, as usual). The choice is kept the next time you start
+mdew.
 
-リンクの上で右クリック→「リンク」から、次の操作ができます（mde と同じ）。
+- Links to `http://`, `https://`, and `mailto:` open in your default browser or email app.
+- An email address written as it is in the text (`name@example.com`) is also shown as a mailto link (the same as
+  GitHub; it is saved as written, without `< >`). When you type one, it becomes a link when you type a space or a
+  punctuation mark after it, or press Enter.
+- A URL written as it is in the text (one that starts with `http://` or `https://`, such as `https://example.com`)
+  is also shown as a link in the same way, and is saved as written. A punctuation mark (such as `.` or `,`) or
+  Japanese text right after the URL is not part of the link. When you type one, it becomes a link when you type a
+  space or a punctuation mark after it, or press Enter.
+- Typing `[text to show](URL)`, `<https://...>`, or `<name@example.com>` makes a link when you type the closing mark.
+- A `#heading` link moves to that heading in the document.
+- A link to another file (with a relative path such as `other.md`, or an absolute path such as `C:\...`): a Markdown
+  file opens in a new window (the current window stays as it is). However, when a folder is open and the file is in
+  that folder, the file opens in the current window, the same as clicking it in the folder view. If the link has a
+  `#heading`, as in `other.md#heading`, mdew moves to that heading after opening the file (a link to the file that is
+  open now just moves to the heading).
+- A link to a file that is not Markdown (such as `LICENSE.txt`, a PDF, or an image) does not open in mdew; it opens
+  in the app associated with that file in Windows (for a link to a program, such as `.exe` or `.bat`, mdew asks
+  whether to run it).
 
-- **リンクを開く**：クリックした時と同じように開きます。
-- **URLをコピー**：リンク先の URL をコピーします。
-- **リンクを編集…**：リンク先の URL を入力し直します（リンクの文字はそのままです）。
-- **リンクを解除**：リンクを外して、普通の文字に戻します。
+Right-click a link → "Link" to do the following (the same as mde):
 
-## フォルダビュー
+- **Open Link**: opens the link, the same as clicking it.
+- **Copy URL**: copies the URL of the link.
+- **Edit Link…**: enter the URL of the link again (the text of the link stays as it is).
+- **Remove Link**: removes the link and makes it normal text.
 
-メニュー「ファイル」→「フォルダを開く...」でフォルダを選ぶと、左端のフォルダビューに、そのフォルダの中の
-サブフォルダと Markdown ファイル（`.md`・`.markdown`）が一覧表示されます。ファイルをクリックすると、そのファイルを
-開きます。フォルダをクリックすると、開く・閉じるができます。名前が「.」で始まるフォルダは表示しません。
+## Folder view
 
-フォルダを開いている間は、保存せずに別のファイルへ切り替えても、変更は消えずに残ります。保存していない変更が
-あるファイルは、名前の先頭に「* 」が付きます。メニュー「ファイル」→「すべて保存」で、まとめて保存できます。
+Choose a folder with "File" → "Open Folder..." to list the subfolders and Markdown files (`.md` and `.markdown`) in
+that folder in the folder view on the left. Click a file to open it. Click a folder to expand or collapse it.
+Folders whose names start with "." are not shown.
 
-## アウトライン
+While a folder is open, your changes are kept even if you switch to another file without saving. Files with
+unsaved changes have `* ` at the start of their names. "File" → "Save All" saves them all at once.
 
-アウトラインには、今開いているファイルの見出しが、階層付きで一覧表示されます。見出しをクリックすると、編集領域の
-その位置まで移動します。長い文書で目的の場所をすぐに見つけたい時に便利です。
+## Outline
 
-下の階層の見出しがある見出しには「▾」が付き、クリックすると、その下の見出しを折りたためます（「▸」をクリックすると
-広がります。フォルダビューと同じです）。折りたたんだ状態は、文章を編集しても、ソースモードに切り替えても保たれます。
+The outline lists the headings of the open file, with their levels. Click a heading to jump to it in the editing
+area. This is useful for quickly finding a place in a long document.
 
-## 検索と置換
+A heading that has lower-level headings under it has "▾"; click it to collapse the headings under it (click "▸" to
+expand them, the same as the folder view). The collapsed state is kept when you edit the text or switch to source
+mode.
 
-メニューバーの「検索と置換」（または `Ctrl+F`）で、検索と置換のウィンドウを開きます。ウィンドウは、
-メインのウィンドウの右に空きがあれば右に、無ければ左に、どちらにも無ければメインのウィンドウの右上に開きます
-（メインのウィンドウの外へも動かせます）。文字列を範囲選択してから開くと、その文字列が検索する文字列に入ります
-（複数行にまたがる選択の時は入りません）。
+## Find and replace
 
-- **対象範囲**：「現在のファイル」か「フォルダ全体（サブフォルダ含む）」を選べます（フォルダ全体は、
-  フォルダを開いている時だけ選べます）。
-- **大文字・小文字を区別する** / **正規表現を使用する**：それぞれチェックボックスで切り替えます
-  （正規表現の置換後の文字列では、`$1` などが使えます）。
-- **前を検索 / 次を検索**：見つかった箇所を1つずつ移動します。今の箇所はオレンジ、ほかの見つかった箇所は黄色で
-  表示します。
-- **すべて検索**（Enter）：見つかった箇所をまとめて一覧表示します。一覧をダブルクリックすると、その箇所へ
-  移動します（フォルダ全体の場合は、そのファイルを開きます）。
-- 「置換後の文字列」を開くと、**1件ずつ置換…**（「置換」「スキップ」「残りをすべて置換」を選びながら置換する）と
-  **すべて置換**が使えます。
+"Find and Replace" in the menu bar (or `Ctrl+F`) opens the find and replace window. The window opens to the right of
+the main window if there is room, otherwise to the left, and if there is no room on either side, at the top right of
+the main window (you can also move it outside the main window). If you select some text before opening it, that
+text is put in the find box (not when the selection spans several lines).
 
-フォルダ全体の置換は、**保存するまで実際のファイルには書き出しません**。置換したファイルには、フォルダビューで
-「* 」が付くので、メニュー「ファイル」→「すべて保存」でまとめて保存してください。
+- **Look in**: choose "Current file" or "Entire folder (including subfolders)" (the entire folder can be chosen only
+  when a folder is open).
+- **Match case** / **Use regular expressions**: turn each on or off with its check box (in the replacement text of a
+  regular expression, you can use `$1` and so on).
+- **Find Previous / Find Next**: move through the matches one at a time. The current match is shown in orange and
+  the other matches in yellow.
+- **Find All** (Enter): lists all the matches. Double-click an item in the list to jump to that match (for the
+  entire folder, the file is opened).
+- When you open "Replace with" (the replace part of the window), **Replace One by One…** (go through the matches choosing "Replace", "Skip", or
+  "Replace All Remaining") and **Replace All** are available.
 
-検索する文字列などの条件は、ウィンドウを閉じても、次に開いた時まで残ります（mdew を終了すると消えます）。
-Esc キーでウィンドウを閉じます。
+Replacements across the entire folder **are not written to the actual files until you save**. The replaced files
+have `* ` in the folder view, so save them all with "File" → "Save All".
 
-## ソースモード
+The search settings, such as the text to find, are kept when you close the window, until you open it next time (they
+are cleared when you exit mdew). Press Esc to close the window.
 
-メニュー「表示」→「ソースモード」で、Markdown のソースをそのまま編集するモードに切り替えられます。書式を
-気にせず、文字として一括で編集したい時に使えます。もう一度選ぶと、元の表示に戻ります。右クリック→
-「ソースモードに切り替え」（ソースモードでは「Markdownモードに切り替え」）や、ステータスバーの「ソースを表示」
-（ソースモードでは「Markdownを表示」）でも切り替えられます。
+## Source mode
 
-切り替えた時は、切り替える前に見ていた段落などが、同じように一番上に見える位置を表示します。ソースモードでも、
-保存・検索と置換・PDF への書き出しが使えます。ソースモードは終了時には覚えません（次回は通常の表示で
-起動します）。
+"View" → "Source Mode" switches to a mode where you edit the Markdown source as it is. This is useful when you want
+to edit the text all at once without the formatting getting in the way. Choose it again to go back to the normal
+view. You can also switch with right-click → "Switch to Source Mode" ("Switch to Markdown Mode" in source mode), or
+with "Show Source" on the status bar ("Show Markdown" in source mode).
 
-## PDF への書き出し
+When you switch, the paragraph you were looking at stays at the top of the view. Saving, find and replace, and PDF
+export also work in source mode. Source mode is not remembered when you exit (mdew starts in the normal view next
+time).
 
-メニュー「ファイル」→「PDFに書き出し…」（`Ctrl+P`）で、今の内容を PDF に書き出せます。保存先を選ぶと、
-A4 縦の PDF を作って開きます。追加のソフトウェアやインターネット接続は不要です。
+## Exporting to PDF
 
-- 文書の中の `#見出し` のリンクは、PDF の中でもクリックするとその見出しへ移動します。
-- ページの余白は、メニュー「ファイル」→「PDFの余白を設定…」で、上下左右をそれぞれ指定できます
-  （既定は上下 64px、左右 80px）。
+"File" → "Export to PDF…" (`Ctrl+P`) exports what you are editing as a PDF. When you choose where to save it, mdew
+makes an A4 portrait PDF and opens it. You do not need to install other software or connect to the internet.
 
-## ショートカット一覧
+- `#heading` links in the document also jump to that heading when you click them in the PDF.
+- You can set the top, bottom, left, and right page margins with "File" → "PDF Margins…" (the default is 64px at the
+  top and bottom and 80px on the left and right).
+- When a table continues on the next page, its header row is shown at the top of that page too. If you clear "File"
+  → "Repeat Table Header Row on Each Page", the header row is shown only at the start of the table (the choice is
+  kept the next time you start mdew).
 
-| キー | 動作 |
+## Keyboard shortcuts
+
+| Key | Action |
 |---|---|
-| `Ctrl+N` | 新規（新しいウィンドウ） |
-| `Ctrl+O` | 開く |
-| `Ctrl+S` | 保存 |
-| `Ctrl+Shift+S` | 名前を付けて保存 |
-| `Ctrl+P` | PDFに書き出し… |
-| `Ctrl+W` | ウィンドウを閉じる |
-| `Ctrl+F` | 検索と置換 |
-| `Ctrl+Z` / `Ctrl+Y` | 元に戻す / やり直し |
-| `Ctrl+B` / `Ctrl+I` / `Ctrl+U` | 太字 / 斜体 / 下線 |
-| `Alt+Shift+5` | 取り消し線 |
-| `` Ctrl+Shift+` `` | インラインコード |
-| `Ctrl+Shift+V` | 書式なしで貼り付け |
-| `Ctrl+Enter`（表の中） | 下に行を挿入 |
-| `Tab` / `Shift+Tab` | 字下げ / 字下げを戻す（リスト）、次 / 前のセル（表） |
-| `Enter`（表の中） | 下のセルへ移動（最後の行では、表の後ろへ） |
-| `↑` / `↓`（表の中） | セルの中の行の間を移動（一番上・一番下の行では、上・下のセルへ） |
-| `Shift+Enter` | 段落・項目・表のセルの中で改行 |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | 拡大 / 縮小 / 表示倍率を100%に戻す（Ctrl+マウスホイールでも拡大・縮小） |
-| `F1` | Readmeを開く（この文書を新しいウィンドウで開く） |
-| `Alt+F` / `Alt+V` / `Alt+H` | 「ファイル」/「表示」/「ヘルプ」のメニューを開く |
-| `↑` / `↓`（メニューを開いている時） | 項目を選ぶ（`Enter` で実行、`→` / `←` でサブメニューを開く / 閉じる、隣のメニューへ移る、`Esc` で閉じる） |
+| `Ctrl+N` | New (new window) |
+| `Ctrl+O` | Open |
+| `Ctrl+S` | Save |
+| `Ctrl+Shift+S` | Save As |
+| `Ctrl+P` | Export to PDF… |
+| `Ctrl+W` | Close the window |
+| `Ctrl+←` / `Ctrl+→` | Open the file you had open before / after |
+| `Ctrl+F` | Find and replace |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Ctrl+B` / `Ctrl+I` / `Ctrl+U` | Bold / italic / underline |
+| `Alt+Shift+5` | Strikethrough |
+| `` Ctrl+Shift+` `` | Inline code |
+| `Ctrl+Shift+V` | Paste as plain text |
+| `Ctrl+Enter` (in a table) | Insert a row below |
+| `Tab` / `Shift+Tab` | Indent / remove the indent (lists and code blocks), next / previous cell (tables) |
+| `Enter` (in a table) | Move to the cell below (in the last row, move to after the table) |
+| `↑` / `↓` (in a table) | Move between the lines in a cell (on the top or bottom line, move to the cell above or below) |
+| `Shift+Enter` | New line inside a paragraph, list item, or table cell |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / zoom out / reset the zoom to 100% (Ctrl+mouse wheel also zooms in and out) |
+| `F1` | Open the Readme (opens this document in a new window) |
+| `Alt+F` / `Alt+V` / `Alt+H` | Open the "File" / "View" / "Help" menu |
+| `↑` / `↓` (while a menu is open) | Choose an item (`Enter` runs it, `→` / `←` opens / closes a submenu or moves to the next menu, `Esc` closes the menu) |
 
-## 困ったときは
+## Troubleshooting
 
-- 動作がおかしいと感じた時は、一度ファイルを保存してから、ウィンドウを閉じて開き直してみてください。
-- ウィンドウの位置や、最近使ったファイル・PDF の余白などの設定は、`%LocalAppData%\mdew\settings.json` に
-  保存しています。このファイルを削除すると、初期の状態に戻ります。
-- エラーが起きた時の記録は、`%LocalAppData%\mdew\error.log` に残ります（エラーが起きていなければ、作られません）。
+- If something does not seem to work right, save the file, close the window, and open it again.
+- Settings such as the window position, recent files, and PDF margins are saved in
+  `%LocalAppData%\mdew\settings.json`. Delete this file to go back to the initial state.
+- When an error occurs, it is recorded in `%LocalAppData%\mdew\error.log` (the file is not created if no error has
+  occurred).
 
-開発者向けの情報（ファイルの構成・作りなど）は、`doc\DESIGN.md` を参照してください。
+For developer information (file structure, design, and so on), see `doc\DESIGN.md` (in Japanese).
 
-## ライセンス
+## License
 
-mdew は MIT License です（`LICENSE.txt`）。ただし、インストーラーのソースの `msi\UpgradeConfirmDlg.wxs` は、
-WiX Toolset の `WixUI_Minimal.wxs` を元に作ったものなので、Microsoft Reciprocal License（MS-RL）です
-（`msi\LICENSE-MS-RL.txt`）。mdew が使用している WebView2 のライセンスは `msi\THIRD-PARTY-NOTICES.txt` にあります。
+mdew is released under the MIT License (`LICENSE.txt`). However, `msi\UpgradeConfirmDlg.wxs` in the installer source
+is based on `WixUI_Minimal.wxs` from the WiX Toolset, so it is under the Microsoft Reciprocal License (MS-RL)
+(`msi\LICENSE-MS-RL.txt`). The license of WebView2, which mdew uses, is in `msi\THIRD-PARTY-NOTICES.txt`.

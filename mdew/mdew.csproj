@@ -98,9 +98,10 @@
   <ItemGroup>
     <!-- 画面側（HTML・JavaScript・CSS）は、ビルドせずにそのまま実行フォルダの web へコピーする -->
     <Content Include="web\**" CopyToOutputDirectory="PreserveNewest" />
-    <!-- ヘルプ→「Readmeを開く」（F1）用に、リポジトリ直下の README.md を実行フォルダへコピーする
-         （Program.cs の OpenReadme は、この実行フォルダ側の README.md を開く。msi\File.wxs も、これを同梱する） -->
+    <!-- ヘルプ→「Readmeを開く」（F1）用に、リポジトリ直下の README.md（英語）・README.ja.md（日本語）を実行フォルダへコピーする
+         （Program.cs の OpenReadme は、この実行フォルダ側の、画面の言語に合った README を開く。msi\File.wxs も、これらを同梱する） -->
     <Content Include="..\README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\README.ja.md" Link="README.ja.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

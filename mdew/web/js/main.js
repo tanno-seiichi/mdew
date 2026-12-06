@@ -35,6 +35,18 @@ import { t, setLanguage, onLanguageChange } from './i18n.js';
 /** main.js の実行が始まった時間（読み込み開始からの ms。import した js のファイルの実行が終わった後）。起動時間の記録用。 */
 const MAIN_START = performance.now();
 
+/**
+ * 初めて起動したか（この画面の設定（localStorage）が何も無い）。初めての時だけ、表示の既定を mde と同じにする（アウトライン・
+ * ステータスバーを隠す、本文を編集ペインの幅に合わせる、目にやさしい色）。以前の版から使っている時は、今までの既定のまま。
+ */
+const FIRST_RUN = (() => {
+  try {
+    return 0 === localStorage.length;
+  } catch {
+    return false;
+  }
+})();
+
 /** ホスト（WebView2）とのやり取りの窓口。ブラウザ単体で開いた場合（動作確認用）は null。 */
 const host = window.chrome?.webview ?? null;
 
@@ -82,8 +94,15 @@ const editor = new Editor($('doc'), {
   onOpenLink: (a_href) => openLink(a_href),
   onError: (a_message) => alert(a_message),
   onHoverLink: (a_href) => {
-    $('status-link').textContent = a_href ? t('クリックで開く：{0}', a_href) : '';
+    // リンクの開き方（メニュー「表示」→「リンクの開き方」）に合わせて、開き方も出す
+    $('status-link').textContent = a_href ? t(linkNeedsCtrl ? 'Ctrl+クリックで開く：{0}' : 'クリックで開く：{0}', a_href) : '';
   },
+  // リンクを開くのに Ctrl+クリックが要るか（メニュー「表示」→「リンクの開き方」）
+  linkNeedsCtrl: () => linkNeedsCtrl,
+  // 右クリックの「画像を保存…」：保存先を選ぶダイアログはホスト側で出す
+  onSaveImage: host ? (a_src) => send({ cmd: 'saveImage', src: a_src }) : null,
+  // 右クリックのメニューの下の「フォルダを表示」「アウトラインを表示」（mde と同じ）
+  paneMenuItems: () => paneMenuItems(),
   onOpenImage: (a_src) => {
     if (a_src) send({ cmd: 'openImage', src: a_src });
   },
@@ -405,13 +424,39 @@ function openLink(a_href) {
     send({ cmd: 'openUrl', url: a_href });
     return;
   }
-  const path = a_href.split('#')[0];
-  if (!/^[a-z][a-z0-9+.-]*:/i.test(a_href) && /\.(md|markdown)$/i.test(path)) {
-    if (mustConfirmDiscard() && !confirm(t('保存されていない変更があります。破棄してリンク先のファイルを開きますか？'))) return;
-    send({ cmd: 'openRelative', path: decodeURIComponentSafe(path) });
+  // ファイルへのリンク（相対パス・「C:\…」・「file:///C:/…」。「#見出し」が付いていてもよい）は、ホストが場所を確かめて、
+  // Markdown のファイルなら openLinkedFile を返す（Markdown 以外のファイルは、ホストが Windows で関連付けられたアプリで開く）
+  const target = /^file:\/\/\/[a-z]:[\\/]/i.test(a_href) ? a_href.slice(8) : a_href;
+  const hash = target.indexOf('#');
+  const path = hash < 0 ? target : target.slice(0, hash);
+  const anchor = hash < 0 ? '' : target.slice(hash + 1);
+  if ('' !== path && (!/^[a-z][a-z0-9+.-]*:/i.test(path) || /^[a-z]:[\\/]/i.test(path))) {
+    send({ cmd: 'openRelative', path: decodeURIComponentSafe(path), anchor: decodeURIComponentSafe(anchor) });
     return;
   }
   alert(t('このリンクは開けません。\n{0}', a_href));
+}
+
+/**
+ * リンク先の Markdown のファイルを開く（ホストの openLinkedFile。mde と同じ）。
+ *  - 今のファイル自身：「#見出し」があれば、その見出しへ移動する
+ *  - フォルダを開いていて、そのフォルダの中のファイル：このウィンドウで開く（フォルダビューでクリックした時と同じ）
+ *  - それ以外：今の文書を置き換えず、新しいウィンドウで開く（このウィンドウが何も開いていない時は、このウィンドウで開く）
+ * どの場合も、「#見出し」があれば、開いた後にその見出しへ移動する。
+ * @param {string} a_path ファイルのフルパス
+ * @param {string} a_anchor 「#」より後ろ（無ければ ''）
+ */
+async function openLinkedFile(a_path, a_anchor) {
+  const jump = () => { if (a_anchor) jumpToHeading(a_anchor); };
+  if (state.path && pathKey(a_path) === pathKey(state.path)) {
+    jump();
+    return;
+  }
+  if ((folderView.isOpen && folderView.contains(a_path)) || !opensInNewWindow()) {
+    if (await openFile(a_path)) jump();
+    return;
+  }
+  send({ cmd: 'openNewWindow', path: a_path, anchor: a_anchor });
 }
 
 /**
@@ -913,7 +958,8 @@ sourceArea.addEventListener('input', () => {
 });
 sourceArea.addEventListener('scroll', () => { sourceBackdrop.scrollTop = sourceArea.scrollTop; });
 
-// ソースモードの右クリック：「ページトップに戻る」（一番上）、切り取り・コピー・貼り付け・すべて選択と、「Markdownモードに切り替え」（mde と同じ）
+// ソースモードの右クリック：「ページトップに戻る」（一番上）、切り取り・コピー・貼り付け・すべて選択、「フォルダを表示」
+// 「アウトラインを表示」と、「Markdownモードに切り替え」（mde と同じ）
 sourceArea.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   const hasSelection = sourceArea.selectionStart !== sourceArea.selectionEnd;
@@ -925,6 +971,8 @@ sourceArea.addEventListener('contextmenu', (e) => {
     { label: t('貼り付け'), key: 'Ctrl+V', run: () => pasteIntoSource() },
     null,
     { label: t('すべて選択'), key: 'Ctrl+A', run: () => sourceArea.select() },
+    null,
+    ...paneMenuItems(),
     null,
     { label: t('Markdownモードに切り替え'), run: () => setSourceMode(false) },
   ], (a_item) => a_item.run());
@@ -1228,6 +1276,9 @@ const commands = {
   clearRecentFolders: () => send({ cmd: 'clearRecentFolders' }),
   close: () => send({ cmd: 'close' }), // このウィンドウを閉じる（保存していない変更があれば、ホストが確認する）
   toggleFolder: () => document.body.classList.toggle('no-folderpane'),
+  linkModeCtrl: () => setLinkNeedsCtrl(true),
+  linkModeClick: () => setLinkNeedsCtrl(false),
+  pdfRepeatHeader: () => setPdfRepeatHeader(!pdfRepeatHeader),
   toggleOutline: () => togglePane('no-outline'),
   toggleStatusbar: () => togglePane('no-statusbar'),
   softBreakSource: () => setSoftBreakMode(false),
@@ -1299,8 +1350,9 @@ for (const [id, cmd] of [['status-folder', 'toggleFolder'], ['status-outline', '
   $(id).addEventListener('click', () => commands[cmd]());
 }
 new MutationObserver(updatePaneButtons).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-// 前回の表示・非表示を復元する
+// 前回の表示・非表示を復元する。初めて起動した時は、アウトライン・ステータスバーを表示しない（mde と同じ。FIRST_RUN）
 try {
+  if (FIRST_RUN) localStorage.setItem(HIDDEN_PANES_KEY, JSON.stringify(PANE_CLASSES));
   const hidden = JSON.parse(localStorage.getItem(HIDDEN_PANES_KEY) || '[]');
   for (const c of hidden) if (PANE_CLASSES.includes(c)) document.body.classList.add(c);
 } catch {
@@ -1375,9 +1427,9 @@ function setFullWidth(a_full) {
     // 保存できなくても動作には影響しない（次回は既定の幅になるだけ）
   }
 }
-// 前回の幅を復元する
+// 前回の幅を復元する。初めて起動した時は、編集ペインの幅に合わせる（mde と同じ。FIRST_RUN）
 try {
-  if ('full' === localStorage.getItem(DOC_WIDTH_KEY)) setFullWidth(true);
+  if (FIRST_RUN || 'full' === localStorage.getItem(DOC_WIDTH_KEY)) setFullWidth(true);
 } catch {
   // 読み込めなければ既定（読みやすい幅）のまま
 }
@@ -1434,9 +1486,9 @@ function setTextColor(a_color) {
     // 保存できなくても動作には影響しない（次回は既定のくっきりした色になるだけ）
   }
 }
-// 前回の文字の色を復元する
+// 前回の文字の色を復元する。初めて起動した時は、目にやさしい色にする（mde と同じ。FIRST_RUN）
 try {
-  if ('soft' === localStorage.getItem(TEXT_COLOR_KEY)) setTextColor('soft');
+  if (FIRST_RUN || 'soft' === localStorage.getItem(TEXT_COLOR_KEY)) setTextColor('soft');
 } catch {
   // 読み込めなければ既定（くっきりした色）のまま
 }
@@ -1648,6 +1700,8 @@ const MENUS = {
       null,
       { label: t('PDFに書き出し…'), key: 'Ctrl+P', cmd: 'exportPdf' },
       { label: t('PDFの余白を設定…'), cmd: 'pdfMargin' },
+      // PDF で表が次のページへ続く時、ページの先頭に表の見出しの行を表示するか（mde と同じ）
+      { label: t('表のヘッダ行をページ毎に表示する'), checked: pdfRepeatHeader, cmd: 'pdfRepeatHeader' },
       null,
       { label: t('閉じる'), key: 'Ctrl+W', cmd: 'close' },
     ],
@@ -1681,6 +1735,11 @@ const MENUS = {
       { label: t('本文の幅'), heading: true },
       { label: t('読みやすい幅にする（最大 884px）'), checked: !fullWidth, cmd: 'docWidthLimited' },
       { label: t('編集ペインの幅に合わせる'), checked: fullWidth, cmd: 'docWidthFull' },
+      null,
+      // リンクの開き方（mde と同じ）
+      { label: t('リンクの開き方'), heading: true },
+      { label: t('Ctrl+クリックで開く'), checked: linkNeedsCtrl, cmd: 'linkModeCtrl' },
+      { label: t('クリックのみで開く'), checked: !linkNeedsCtrl, cmd: 'linkModeClick' },
       null,
       { label: t('文字の色'), heading: true },
       { label: t('くっきりした色'), checked: 'sharp' === textColor, cmd: 'textColorSharp' },
@@ -1890,6 +1949,12 @@ window.addEventListener('keydown', (e) => {
   // 検証用：Ctrl+Shift+F12 で IME をオンにする（ホスト側の ForceImeOn 参照）
   if (e.ctrlKey && e.shiftKey && 'F12' === e.key) { e.preventDefault(); send({ cmd: 'imeOn' }); return; }
   if (!e.ctrlKey || e.altKey) return;
+  // Ctrl+← / Ctrl+→：1つ前・後に開いていたファイルを開く（mde と同じ。文字の上の単語単位の移動の代わり）
+  if (('ArrowLeft' === e.key || 'ArrowRight' === e.key) && !e.shiftKey) {
+    e.preventDefault();
+    navigateFileHistory('ArrowLeft' === e.key ? -1 : 1);
+    return;
+  }
   // 表示倍率：Ctrl++（日本語キーボードの Ctrl+; も）・Ctrl+-・Ctrl+0（テンキーも）
   if ('+' === e.key || '=' === e.key || ';' === e.key) { e.preventDefault(); commands.zoomIn(); return; }
   if ('-' === e.key) { e.preventDefault(); commands.zoomOut(); return; }
@@ -1902,6 +1967,101 @@ window.addEventListener('keydown', (e) => {
   else if ('p' === k && !e.shiftKey) { e.preventDefault(); doExportPdf(); }
   else if ('w' === k && !e.shiftKey) { e.preventDefault(); commands.close(); }
 });
+
+// ---- 右クリックのメニューの「フォルダを表示」「アウトラインを表示」（mde と同じ）----------------------------
+/**
+ * 右クリックのメニュー（Markdown モード・ソースモード）の下に加える、ペインの表示の切り替えの項目。
+ * @returns {object[]} メニューの項目
+ */
+function paneMenuItems() {
+  return [
+    { label: t('フォルダを表示'), checked: folderView.isOpen && isPaneVisible('no-folderpane'), disabled: !folderView.isOpen,
+      run: () => commands.toggleFolder() },
+    { label: t('アウトラインを表示'), checked: isPaneVisible('no-outline'), run: () => commands.toggleOutline() },
+  ];
+}
+
+// ---- リンクの開き方（メニュー「表示」→「リンクの開き方」。mde と同じ。次回起動時も同じにする）-----------------
+/** localStorage に保存するキー（値は 'ctrl'：Ctrl+クリックで開く、'click'：クリックのみで開く）。 */
+const LINK_MODE_KEY = 'linkMode';
+/** リンクを開くのに Ctrl+クリックが要るか（既定はクリックのみで開く。mde と同じ）。 */
+let linkNeedsCtrl = false;
+
+/**
+ * リンクの開き方を変えて、次回起動時のために保存する。
+ * @param {boolean} a_ctrl Ctrl+クリックで開くか
+ */
+function setLinkNeedsCtrl(a_ctrl) {
+  linkNeedsCtrl = a_ctrl;
+  try {
+    localStorage.setItem(LINK_MODE_KEY, a_ctrl ? 'ctrl' : 'click');
+  } catch {
+    // 保存できなくても動作には影響しない（次回は既定の開き方になるだけ）
+  }
+}
+try {
+  linkNeedsCtrl = 'ctrl' === localStorage.getItem(LINK_MODE_KEY);
+} catch {
+  // 読み込めなければ既定（クリックのみで開く）のまま
+}
+
+// ---- PDF の表の見出しの行（メニュー「ファイル」→「表のヘッダ行をページ毎に表示する」。mde と同じ）-------------
+/** localStorage に保存するキー（値は 'on'・'off'）。 */
+const PDF_REPEAT_HEADER_KEY = 'pdfRepeatHeader';
+/** PDF で表が次のページへ続く時、ページの先頭に表の見出しの行を表示するか（既定は表示する。mde と同じ）。 */
+let pdfRepeatHeader = true;
+
+/**
+ * PDF の表の見出しの行を、ページ毎に表示するかを変えて、次回起動時のために保存する（app.css の body.pdf-no-repeat-header）。
+ * @param {boolean} a_on 表示するか
+ */
+function setPdfRepeatHeader(a_on) {
+  pdfRepeatHeader = a_on;
+  document.body.classList.toggle('pdf-no-repeat-header', !a_on);
+  try {
+    localStorage.setItem(PDF_REPEAT_HEADER_KEY, a_on ? 'on' : 'off');
+  } catch {
+    // 保存できなくても動作には影響しない
+  }
+}
+try {
+  if ('off' === localStorage.getItem(PDF_REPEAT_HEADER_KEY)) setPdfRepeatHeader(false);
+} catch {
+  // 読み込めなければ既定（表示する）のまま
+}
+
+// ---- 前・後に開いていたファイル（Ctrl+← / Ctrl+→。mde と同じ）-----------------------------------------------
+/** このウィンドウで開いたファイル（開いた順）と、今のファイルの番号。 */
+const fileHistory = [];
+let fileHistoryIndex = -1;
+/** Ctrl+← / Ctrl+→ でファイルを開いているところか（その時は履歴に加えない）。 */
+let navigatingFileHistory = false;
+
+/**
+ * ファイルを開いた時に、履歴に加える（履歴の途中から別のファイルを開いた時は、それより後ろの履歴を捨てる。ブラウザと同じ）。
+ * @param {string|null} a_path 開いたファイル（新規の文書は null）
+ */
+function recordFileHistory(a_path) {
+  if (!a_path || navigatingFileHistory) return;
+  if (fileHistoryIndex < fileHistory.length - 1) fileHistory.splice(fileHistoryIndex + 1);
+  if (!fileHistory.length || pathKey(fileHistory[fileHistory.length - 1]) !== pathKey(a_path)) fileHistory.push(a_path);
+  fileHistoryIndex = fileHistory.length - 1;
+}
+
+/**
+ * 1つ前（a_step が -1）・後（1）に開いていたファイルを開く（保存していない変更があれば、開くと同じく確認する）。
+ * @param {number} a_step -1 か 1
+ */
+async function navigateFileHistory(a_step) {
+  const next = fileHistoryIndex + a_step;
+  if (navigatingFileHistory || next < 0 || next >= fileHistory.length) return;
+  navigatingFileHistory = true;
+  try {
+    if (await openFile(fileHistory[next])) fileHistoryIndex = next;
+  } finally {
+    navigatingFileHistory = false;
+  }
+}
 
 // ---- 画面の文字の言語（メニュー「表示」→「言語」。mde と同じ。i18n.js）---------------------------------------
 /** 今の言語（'ja'・'en'。ホストが init・language で知らせる。メニューの ✓ に使う）。 */
@@ -2017,6 +2177,7 @@ if (host) {
       syncDirtyToHost();
       folderView.setCurrent(msg.path);
       findEngine.onDocumentLoaded();
+      recordFileHistory(msg.path);
       resolveOpenWaiter(msg.path, true);
     } else if ('folderOpened' === msg.cmd) {
       // フォルダを開いた（保存していない変更は、確認の上で破棄する。この後、開くファイルの load が届く）
@@ -2113,6 +2274,12 @@ if (host) {
       // 画面の文字の言語（メニュー「表示」→「言語」。決まっていなければ Windows の表示言語。ホストが決める）
       if (msg.language) applyLanguage(msg.language);
       if (msg.debug) startStallMonitor();
+    } else if ('openLinkedFile' === msg.cmd) {
+      // リンク先の Markdown のファイル（ホストが場所を確かめた。openLink 参照）
+      openLinkedFile(msg.path, msg.anchor || '');
+    } else if ('jumpAnchor' === msg.cmd) {
+      // リンクから新しいウィンドウで開いた時：リンクの「#見出し」の見出しへ移動する
+      if (msg.anchor) jumpToHeading(msg.anchor);
     } else if ('language' === msg.cmd) {
       // メニュー「表示」→「言語」で言語を変えた（ほかのウィンドウで変えた時も届く）
       applyLanguage(msg.lang);
