@@ -72,6 +72,13 @@ mde の README（`C:\src\mde_refactor\refactor\README.md`）と比べたもの�
 
 ## 対応済み
 
+- [x] **WebView2 が止まった時に、画面を作り直して、保存していない内容を戻す**（2026-12-06）
+  - 仕事中に「予期しないエラーが発生しました。The WebView control is no longer valid because the browser process crashed…」が
+    出たことがあった（WebView2 の本体のプロセスが止まった後、ウィンドウが手前に来た時等に WebView2 を使ったため。止まった理由は、
+    その時の error.log が残っていないため分からない）
+  - 本体のプロセスが止まったら WebView2 を作り直し、画面のプロセスが止まったら読み直す。画面側が 1 秒ごとに（変更があった時だけ）
+    預けた保存していない内容に戻す（DESIGN.md の「WebView2 が止まった時の立て直し」）
+
 - [x] **mde にあって mdew に無かった機能を入れる**（2026-12-06。mde と同じ）
   - リンク：Markdown のファイルへのリンクは新しいウィンドウで開く（開いているフォルダの中ならこのウィンドウ。`#見出し` 付きは
     開いた後に移動）、Markdown 以外のファイルへのリンクは Windows で関連付けられたアプリで開く（プログラムは確認してから）、

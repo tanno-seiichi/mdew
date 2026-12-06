@@ -144,6 +144,25 @@ Visual Studio で `mdew.sln` を開いてビルドするだけです（Node.js �
   リンクの文字を編集する時は、矢印キーでカーソルを移動します
 - 編集していない部分を元のまま保存、クリップボードの画像の貼り付け
 
+## WebView2 が止まった時の立て直し
+
+WebView2 の本体のプロセス（msedgewebview2.exe。データの場所が同じなので、mdew のすべてのウィンドウで 1 つ）が止まると、
+その WebView2 は使えなくなり、CoreWebView2 を使うと例外になる（「The WebView control is no longer valid because the browser
+process crashed」）。以前は、ウィンドウが手前に来た時等に「予期しないエラー」が出て、保存していない変更も失われた。今は次のようにする。
+
+- `Program.cs` の `ProcessFailed`：本体のプロセスが止まった時（BrowserProcessExited）は、WebView2 を新しく作り直す
+  （`RecoverWebView`）。画面のプロセスが止まった時（RenderProcessExited）は、画面を読み直す。画面が応答しない時
+  （RenderProcessUnresponsive）は、読み直すかを聞く。GPU 等のほかのプロセスは、WebView2 が自分で起動し直すので何もしない
+- `m_webView.CoreWebView2` は直接使わず、`Core`（止まっている間は null）を使う。止まった WebView2 を使ったための想定外の
+  エラー（`Program.Main` の DispatcherUnhandledException）も、エラーを出さずに作り直す（`RecoverIfWebViewCrashed`）
+- 画面側（`main.js` の `sendBackup`）は、変更してから 1 秒たった時・保存した時・ファイルを切り替えた時に、保存していない内容
+  （開いているファイルと、保存せずに置いてあるファイル）をホストに預ける（`backup`。`StoreBackup`）
+- 作り直した画面の準備ができたら（`ready`）、開いていたフォルダを開き直し、預かった内容を戻して（`restorePending`・
+  `restoreDirty`）、開いていたファイルを開き、作り直したことを知らせる（`RestoreAfterRecovery`）。貼り付けた画像の一時フォルダは
+  ホスト側にあるので、そのまま使える。元に戻すの履歴・ソースモード・表示の位置は戻らない
+- 確かめ方：Debug ビルドで、画面の Ctrl+Shift+F11（本体のプロセスを止める。すべてのウィンドウが作り直される）・
+  Ctrl+Shift+F10（画面のプロセスを止める）（`CrashTest`。Release ビルドでは何もしない）
+
 ## フォント・文字の大きさの変更
 
 `web\app.css` の先頭の `:root { … }` にまとめてあります（`--doc-font`・`--doc-font-size` 等）。

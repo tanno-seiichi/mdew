@@ -31,8 +31,21 @@ namespace mdew
         /// <summary>貼り付けた画像のファイル名の先頭（clipboard_image_1.png 等。mde と同じ）。</summary>
         private const string PASTED_IMAGE_BASE_NAME = "clipboard_image";
 
-        /// <summary>画面を表示する WebView2。</summary>
-        private readonly WebView2 m_webView = new WebView2();
+        /// <summary>画面を表示する WebView2。WebView2 の本体のプロセスが止まった時は、作り直す（RecoverWebView）。</summary>
+        private WebView2 m_webView = new WebView2();
+        /// <summary>WebView2 の本体のプロセスが止まって、m_webView が使えなくなっているか（作り直し終えるまで。RecoverWebView）。</summary>
+        private bool m_webViewBroken;
+        /// <summary>WebView2 を作り直している・画面を読み直しているところか（画面の準備ができたら、預かった内容に戻す。
+        /// RecoverWebView・RestoreAfterRecovery）。</summary>
+        private bool m_recovering;
+        /// <summary>画面が応答しない時の問い合わせを出しているところか（AskReloadUnresponsive。何度も出さないため）。</summary>
+        private bool m_unresponsiveAsked;
+        /// <summary>画面側から預かった、保存していない今のファイルの内容（backup。保存していない変更が無ければ null）。</summary>
+        private BackupEntry m_backupCurrent;
+        /// <summary>画面側から預かった、保存せずに置いてあるファイル（フォルダビューで切り替えた・フォルダ全体の置換）の内容。</summary>
+        private System.Collections.Generic.List<BackupEntry> m_backupPending = new System.Collections.Generic.List<BackupEntry>();
+        /// <summary>開いているフォルダのパス（開いていなければ null。画面を作り直した時に開き直すため）。</summary>
+        private string m_folderRoot;
         /// <summary>メニューバーのメニュー（ShowWebMenu）を開く時に、キーボードの入力先を WebView2 から一時的に移すための、
         /// 見えない要素（WebView2 がキーボードの入力先のままだと、矢印キー等がメニューに届かない）。</summary>
         private readonly System.Windows.Controls.Border m_focusSink = new System.Windows.Controls.Border { Focusable = true, Width = 0, Height = 0 };
@@ -66,7 +79,7 @@ namespace mdew
         private readonly AppSettings m_settings = AppSettings.Load();
         /// <summary>WebView2 の環境（裏で動く Edge のプロセス）を作る処理。起動を速くするため、ウィンドウを作る時に
         /// 始めておき、ウィンドウの表示と並行して進める（InitializeWebViewAsync で終わるのを待つ）。</summary>
-        private readonly System.Threading.Tasks.Task<CoreWebView2Environment> m_webViewEnvironment;
+        private System.Threading.Tasks.Task<CoreWebView2Environment> m_webViewEnvironment;
         /// <summary>ブラウザのキャッシュを消すかどうかの確認（WebCacheStamp.Check。web フォルダのすべてのファイルの更新日時を
         /// 調べるので、時間がかかることがある）。起動を速くするため、ウィンドウを作る時に裏のスレッドで始めておき、
         /// WebView2 の準備と並行して進める（InitializeWebViewAsync で終わるのを待つ）。</summary>
@@ -118,7 +131,7 @@ namespace mdew
             // ほかのウィンドウで開いた・保存したファイルも、最近使ったファイルに出るよう、手前に来るたびに読み直す
             Activated += (s, e) =>
             {
-                if (null != m_webView.CoreWebView2)
+                if (null != Core)
                 {
                     AppSettings latest = AppSettings.Load();
                     PostRecentFiles(latest);
@@ -139,7 +152,7 @@ namespace mdew
                 {
                     if (IsActive && null == m_webMenu)
                     {
-                        m_webView.Focus();
+                        FocusWebView();
                     }
                 }), System.Windows.Threading.DispatcherPriority.Input);
             };
@@ -238,6 +251,8 @@ namespace mdew
             // 環境は、ウィンドウを作った時に作り始めている（CreateWebViewEnvironmentAsync）
             var env = await m_webViewEnvironment;
             await m_webView.EnsureCoreWebView2Async(env);
+            // 作り直した時（RecoverWebView）：新しい WebView2 の準備ができたので、使えるようにする（Core）
+            m_webViewBroken = false;
             StartupTiming.Mark("WebView2の準備");
             var core = m_webView.CoreWebView2;
 
@@ -295,8 +310,27 @@ namespace mdew
             };
             core.ProcessFailed += (s, e) =>
             {
-                // WebView2 側（ブラウザ・画面表示のプロセス）が異常終了した場合の記録
+                // WebView2 側（ブラウザ・画面表示のプロセス）が異常終了した場合の記録と、立て直し
                 ErrorLog.Write($"WebView2 のプロセスが異常終了：種類={e.ProcessFailedKind} 理由={e.Reason} 終了コード={e.ExitCode} {e.ProcessDescription}", null);
+                switch (e.ProcessFailedKind)
+                {
+                    case CoreWebView2ProcessFailedKind.BrowserProcessExited:
+                        // 本体のプロセスが止まった：この WebView2 はもう使えないので、作り直す（イベントを抜けてから）
+                        m_webViewBroken = true;
+                        Dispatcher.BeginInvoke(new Action(() => RecoverWebView(true)));
+                        break;
+                    case CoreWebView2ProcessFailedKind.RenderProcessExited:
+                        // 画面のプロセスが止まった：画面を読み直す
+                        Dispatcher.BeginInvoke(new Action(() => RecoverWebView(false)));
+                        break;
+                    case CoreWebView2ProcessFailedKind.RenderProcessUnresponsive:
+                        // 画面が応答しない：読み直すかを聞く
+                        Dispatcher.BeginInvoke(new Action(AskReloadUnresponsive));
+                        break;
+                    default:
+                        // GPU 等のほかのプロセスは、WebView2 が自分で起動し直す
+                        break;
+                }
             };
             // 最初の配色（画面側の main.js が、読み込んですぐに合わせる。画面が一瞬白く表示されないように）は、画面の URL の
             // theme（theme のメッセージの JSON）で渡す。AddScriptToExecuteOnDocumentCreatedAsync で渡すと、登録が終わるのを
@@ -391,7 +425,7 @@ namespace mdew
                 Closed += (s, e) => staging.Close();
             }
             // すぐに書き始められるよう、編集領域にキーボードの入力先を移す
-            m_webView.Focus();
+            FocusWebView();
             StartupTiming.Mark("ウィンドウ表示");
             FinishStartupTiming();
         }
@@ -415,7 +449,7 @@ namespace mdew
         private void UpdateWindowTitle()
         {
             string app = $"{Program.AppName} v{Program.Version}";
-            string document = m_webView.CoreWebView2?.DocumentTitle ?? "";
+            string document = Core?.DocumentTitle ?? "";
             if (string.IsNullOrEmpty(m_folderName))
             {
                 Title = $"{document} - {app}";
@@ -434,7 +468,7 @@ namespace mdew
         private void OnThemeChanged()
         {
             ApplyThemeBackground();
-            if (null != m_webView.CoreWebView2)
+            if (null != Core)
             {
                 Post(Theme.CreateMessage());
             }
@@ -452,7 +486,274 @@ namespace mdew
         /// <param name="a_message">メッセージ（cmd と、cmd ごとの値を持つ匿名型）。</param>
         private void Post(object a_message)
         {
-            m_webView.CoreWebView2.PostWebMessageAsString(JsonSerializer.Serialize(a_message));
+            // WebView2 の準備の前・止まった後（作り直すまで）は送らない（Core が null）
+            Core?.PostWebMessageAsString(JsonSerializer.Serialize(a_message));
+        }
+
+        /// <summary>WebView2 の CoreWebView2。準備の前と、WebView2 の本体のプロセスが止まった後（作り直し終えるまで）は null。
+        /// 止まった WebView2 の CoreWebView2 を使うと例外になる（「The WebView control is no longer valid because the browser
+        /// process crashed」）ので、m_webView.CoreWebView2 は直接使わず、これを使う。</summary>
+        private CoreWebView2 Core
+        {
+            get
+            {
+                if (m_webViewBroken)
+                {
+                    return null;
+                }
+                try
+                {
+                    return m_webView.CoreWebView2;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    // 本体のプロセスが止まっていた（ProcessFailed より先に気付いた）：作り直す
+                    ErrorLog.Write("WebView2 が使えなくなっていた", ex);
+                    m_webViewBroken = true;
+                    Dispatcher.BeginInvoke(new Action(() => RecoverWebView(true)));
+                    return null;
+                }
+            }
+        }
+
+        /// <summary>キーボードの入力先を WebView2（編集領域）にする（WebView2 が止まっている間は何もしない）。</summary>
+        private void FocusWebView()
+        {
+            if (!m_webViewBroken)
+            {
+                m_webView.Focus();
+            }
+        }
+
+        /// <summary>想定外のエラー（Program.Main の DispatcherUnhandledException）が、止まった WebView2 を使ったためのものなら、
+        /// エラーの表示の代わりに WebView2 を作り直す。</summary>
+        /// <returns>止まった WebView2 によるもので、作り直しを始めた（作り直している）なら true（エラーを表示しない）。</returns>
+        public bool RecoverIfWebViewCrashed()
+        {
+            if (m_webViewBroken)
+            {
+                return true;
+            }
+            try
+            {
+                _ = m_webView.CoreWebView2;
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                m_webViewBroken = true;
+                Dispatcher.BeginInvoke(new Action(() => RecoverWebView(true)));
+                return true;
+            }
+        }
+
+        /// <summary>画面側から預かった、保存していないファイルの内容（backup。RecoverWebView 参照）。</summary>
+        private sealed class BackupEntry
+        {
+            /// <summary>ファイルのパス（新規の文書は null）。</summary>
+            public string Path;
+            /// <summary>内容。</summary>
+            public string Markdown;
+        }
+
+        /// <summary>画面側から、保存していない内容を預かる（画面側は、変更してから少し後・保存・ファイルの切り替えのたびに送る。
+        /// main.js の sendBackup）。WebView2 が止まった時に、画面を作り直して元に戻すのに使う（RestoreAfterRecovery）。</summary>
+        /// <param name="a_msg">backup のメッセージ（current：{path, markdown} か null、pending：[{path, markdown}]）。</param>
+        private void StoreBackup(JsonElement a_msg)
+        {
+            if (m_recovering)
+            {
+                return; // 作り直している間（元に戻す前）の、空の画面の内容では上書きしない
+            }
+            static BackupEntry Read(JsonElement a_entry) => new BackupEntry
+            {
+                Path = a_entry.TryGetProperty("path", out JsonElement p) && JsonValueKind.String == p.ValueKind ? p.GetString() : null,
+                Markdown = a_entry.TryGetProperty("markdown", out JsonElement m) && JsonValueKind.String == m.ValueKind ? m.GetString() : "",
+            };
+            m_backupCurrent = a_msg.TryGetProperty("current", out JsonElement current) && JsonValueKind.Object == current.ValueKind
+                ? Read(current) : null;
+            var pending = new System.Collections.Generic.List<BackupEntry>();
+            if (a_msg.TryGetProperty("pending", out JsonElement list) && JsonValueKind.Array == list.ValueKind)
+            {
+                foreach (JsonElement entry in list.EnumerateArray())
+                {
+                    BackupEntry item = Read(entry);
+                    if (null != item.Path)
+                    {
+                        pending.Add(item);
+                    }
+                }
+            }
+            m_backupPending = pending;
+        }
+
+        /// <summary>
+        /// WebView2 のプロセスが止まった時に、画面を作り直す（ProcessFailed）。仕事中に、WebView2 の本体のプロセスが止まり、
+        /// その後に CoreWebView2 を使った所で「予期しないエラー」が出て、そのウィンドウが使えなくなったことがあったため。
+        /// 本体のプロセス（mdew のすべてのウィンドウで共通）が止まった時は、WebView2 を新しく作り直す。画面のプロセスが止まった時は、
+        /// 画面を読み直す。どちらも、画面の準備ができたら（ready）、止まる前に画面側から預かった内容に戻す（RestoreAfterRecovery）。
+        /// </summary>
+        /// <param name="a_recreate">WebView2 を作り直すか（本体のプロセスが止まった時）。false は画面を読み直すだけ。</param>
+        private async void RecoverWebView(bool a_recreate)
+        {
+            if (m_recovering)
+            {
+                return;
+            }
+            m_recovering = true;
+            ErrorLog.Write(a_recreate ? "WebView2 を作り直す" : "画面を読み直す", null);
+            try
+            {
+                // 開いていたメニューは閉じる（止まった WebView2 の上に開いたもの）
+                if (null != m_webMenu)
+                {
+                    System.Windows.Controls.ContextMenu menu = m_webMenu;
+                    m_webMenu = null;
+                    menu.IsOpen = false;
+                }
+                if (!a_recreate)
+                {
+                    CoreWebView2 core = Core;
+                    try
+                    {
+                        core?.Reload();
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        ErrorLog.Write("画面を読み直せませんでした（作り直す）", ex);
+                        core = null;
+                    }
+                    if (null != core)
+                    {
+                        return;
+                    }
+                    // 本体のプロセスも止まっていた：作り直す
+                }
+                // 起動中（まだウィンドウを表示する前）に止まった時は、先にウィンドウを表示する
+                RevealWindow();
+                m_webViewBroken = true;
+                var grid = (System.Windows.Controls.Grid)Content;
+                WebView2 old = m_webView;
+                int index = Math.Max(0, grid.Children.IndexOf(old));
+                grid.Children.Remove(old);
+                try
+                {
+                    old.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    ErrorLog.Write("止まった WebView2 を閉じられませんでした", ex);
+                }
+                m_webView = new WebView2();
+                ApplyThemeBackground();
+                grid.Children.Insert(index, m_webView);
+                m_webViewEnvironment = CreateWebViewEnvironmentAsync();
+                await InitializeWebViewAsync();
+            }
+            catch (Exception ex)
+            {
+                m_recovering = false;
+                ErrorLog.Write("画面を作り直せませんでした", ex);
+                MessageBox.Show(this, Loc.T(
+                    $"画面の表示を担当する部分（Microsoft Edge WebView2）が止まり、作り直すこともできませんでした。\nお手数ですが、mdew を起動し直してください。\n\n{ex.Message}\n\n詳細は {ErrorLog.FilePath} に記録しました。",
+                    $"The part that displays the screen (Microsoft Edge WebView2) stopped and could not be restarted.\nPlease start mdew again.\n\n{ex.Message}\n\nDetails were written to {ErrorLog.FilePath}."),
+                    Program.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        /// <summary>画面が応答しない時（ProcessFailed の RenderProcessUnresponsive）：読み直すかを聞く。</summary>
+        private void AskReloadUnresponsive()
+        {
+            if (m_unresponsiveAsked || m_recovering)
+            {
+                return;
+            }
+            m_unresponsiveAsked = true;
+            MessageBoxResult result = MessageBox.Show(this, Loc.T(
+                "画面が応答していません。\n画面を読み直しますか？（保存していない内容は、少し前の状態に戻します）\n\n「いいえ」を選ぶと、このまま待ちます。",
+                "The screen is not responding.\nDo you want to reload it? (Unsaved changes are restored to a moment ago.)\n\nChoose \"No\" to keep waiting."),
+                Program.AppName, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            m_unresponsiveAsked = false;
+            if (MessageBoxResult.Yes == result)
+            {
+                RecoverWebView(false);
+            }
+        }
+
+        /// <summary>WebView2 を作り直した・画面を読み直した後、画面の準備ができた時（ready）：開いていたフォルダ・ファイルと、
+        /// 止まる前に画面側から預かった保存していない内容に戻す（RecoverWebView）。</summary>
+        private void RestoreAfterRecovery()
+        {
+            m_recovering = false;
+            if (m_folderOpen && null != m_folderRoot)
+            {
+                // フォルダビューを開き直す（AddRecentFolder・最初のファイルを開くことはしない。OpenFolderPath 参照）
+                string name = Path.GetFileName(m_folderRoot);
+                Post(new { cmd = "folderOpened", root = m_folderRoot, name = string.IsNullOrEmpty(name) ? m_folderRoot : name });
+            }
+            BackupEntry current = m_backupCurrent;
+            string path = null != current ? current.Path : m_currentPath;
+            bool fromFile = null != path && File.Exists(path);
+            var pending = new System.Collections.Generic.List<object>();
+            foreach (BackupEntry entry in m_backupPending)
+            {
+                pending.Add(new { path = entry.Path, markdown = entry.Markdown });
+            }
+            if (fromFile && null != current)
+            {
+                // 開いていたファイルの保存していない内容も、置いてある内容として渡す（load で、ファイルの内容の代わりに表示する）
+                pending.Add(new { path, markdown = current.Markdown });
+            }
+            if (0 < pending.Count)
+            {
+                Post(new { cmd = "restorePending", files = pending });
+            }
+            if (fromFile)
+            {
+                LoadFile(path);
+            }
+            else if (null != current)
+            {
+                // 新規の文書（または、ファイルが無くなっていた）：預かった内容をそのまま表示して、未保存にする
+                m_currentPath = path;
+                string docBase = null != path ? SetDocumentFolder(path) : null;
+                string name = null != path ? Path.GetFileName(path) : Loc.T("無題", "Untitled");
+                Post(new { cmd = "load", path, name, docBase, markdown = current.Markdown });
+                Post(new { cmd = "restoreDirty" });
+            }
+            // 知らせは、画面を表示し終えてから出す
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                MessageBox.Show(this, Loc.T(
+                    "画面の表示を担当する部分（Microsoft Edge WebView2）が止まったため、画面を作り直しました。\n保存していない内容は、止まる少し前の状態に戻しています（止まる直前の 1 秒ほどの変更は、失われていることがあります）。\n念のため、内容を確かめてから保存してください。",
+                    "The part that displays the screen (Microsoft Edge WebView2) stopped, so the screen was rebuilt.\nUnsaved changes were restored to the state shortly before it stopped (changes made in the last second or so may be lost).\nPlease check the contents before saving."),
+                    Program.AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                FocusWebView();
+            }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        }
+
+        /// <summary>検証用（Debug ビルドの時だけ。画面側の Ctrl+Shift+F11・Ctrl+Shift+F10）：WebView2 のプロセスを止めて、
+        /// 画面を作り直して元に戻す処理（RecoverWebView）を確かめる。</summary>
+        /// <param name="a_kind">"browser"：本体のプロセス（mdew のすべてのウィンドウで共通）、"render"：画面のプロセス。</param>
+        private void CrashTest(string a_kind)
+        {
+            CoreWebView2 core = Core;
+            if (!Program.IsDebugBuild || null == core)
+            {
+                return;
+            }
+            if ("browser" == a_kind)
+            {
+                System.Diagnostics.Process.GetProcessById((int)core.BrowserProcessId).Kill();
+                return;
+            }
+            foreach (CoreWebView2ProcessInfo info in core.Environment.GetProcessInfos())
+            {
+                if (CoreWebView2ProcessKind.Renderer == info.Kind)
+                {
+                    System.Diagnostics.Process.GetProcessById(info.ProcessId).Kill();
+                }
+            }
         }
 
         /// <summary>HTML 側からのメッセージを受け取る。
@@ -498,6 +799,13 @@ namespace mdew
                     // 画面の文字の言語（メニュー「表示」→「言語」。Loc.cs・web\js\i18n.js）
                     Post(new { cmd = "init", debug = Program.IsDebugBuild, tempDir = m_tempImageDir, language = Loc.IsEnglish ? "en" : "ja" });
                     PostRecentFiles(AppSettings.Load());
+                    if (m_recovering)
+                    {
+                        // WebView2 を作り直した・画面を読み直した：止まる前の内容に戻す（RecoverWebView）
+                        RestoreAfterRecovery();
+                        Post(new { cmd = "focus" });
+                        break;
+                    }
                     OpenStartupPath();
                     if (!m_startupLoadPending)
                     {
@@ -509,6 +817,13 @@ namespace mdew
                     // 画面側は、focus を受け取ると画面を見せて（app-ready）、編集領域にカーソルを置き、revealed を返す。
                     // 起動時のファイルの load の後に届くので、ファイルを表示し終えた画面を見せられる
                     Post(new { cmd = "focus" });
+                    break;
+                case "backup":
+                    // 保存していない内容を預かる（WebView2 が止まった時に元に戻すため。StoreBackup）
+                    StoreBackup(root);
+                    break;
+                case "crashTest":
+                    CrashTest(root.GetProperty("kind").GetString());
                     break;
                 case "revealed":
                     // 画面側が、起動時の内容を表示し終えた：ウィンドウを表示する（StartHidden 参照）
@@ -573,7 +888,7 @@ namespace mdew
                     break;
                 case "devTools":
                     // F12：開発者ツール（ブラウザ用のショートカットを無効にしているため、ここから開く）
-                    m_webView.CoreWebView2.OpenDevToolsWindow();
+                    Core?.OpenDevToolsWindow();
                     break;
                 case "openUrl":
                     OpenUrl(root.GetProperty("url").GetString());
@@ -1112,7 +1427,11 @@ namespace mdew
                     return;
                 }
                 var settings = AppSettings.Load(); // 他のウィンドウで余白を変えた場合も、最新の値を使う
-                var core = m_webView.CoreWebView2;
+                var core = Core;
+                if (null == core)
+                {
+                    return;
+                }
                 var print = core.Environment.CreatePrintSettings();
                 print.Orientation = CoreWebView2PrintOrientation.Portrait;
                 print.PageWidth = 8.27;   // A4（インチ）
@@ -1292,7 +1611,7 @@ namespace mdew
                 bool switchToMenu = null != switchTo && buttons.Exists(b => b.Name == switchTo && b.HasMenu);
                 if (!switchToMenu)
                 {
-                    m_webView.Focus();
+                    FocusWebView();
                 }
                 Post(new { cmd = "menuClosed", name });
                 if (null != switchTo)
@@ -1363,7 +1682,7 @@ namespace mdew
             var tableDialog = new dialog.TableSizeDialog { Owner = this };
             bool ok = true == tableDialog.ShowDialog();
             // ダイアログを閉じた後、すぐに表の中へ書けるよう、編集領域にキーボードの入力先を戻す
-            m_webView.Focus();
+            FocusWebView();
             // 取りやめた時も知らせる（HTML 側で、挿入する位置として覚えておいた段落を忘れるため）。行数・列数が 0 なら取りやめ
             Post(new { cmd = "tableSize", rows = ok ? tableDialog.Rows : 0, cols = ok ? tableDialog.Columns : 0 });
         }
@@ -1376,7 +1695,7 @@ namespace mdew
         {
             var linkDialog = new dialog.LinkInputDialog(a_initialUrl) { Owner = this };
             bool ok = true == linkDialog.ShowDialog();
-            m_webView.Focus();
+            FocusWebView();
             // 取りやめた時・URL が空の時も知らせる（HTML 側で、覚えておいた選択範囲を忘れるため）。url が空なら取りやめ
             Post(new { cmd = "linkUrl", url = ok ? linkDialog.Url : "" });
         }
@@ -1435,7 +1754,7 @@ namespace mdew
             {
                 // 閉じたら、編集領域にキーボードの入力先を戻す
                 Activate();
-                m_webView.Focus();
+                FocusWebView();
             }
         }
 
@@ -1529,6 +1848,7 @@ namespace mdew
             if (folder.EndsWith(":")) folder += Path.DirectorySeparatorChar; // ドライブの直下（C:\）
             string name = Path.GetFileName(folder);
             m_folderOpen = true;
+            m_folderRoot = folder;
             m_folderName = string.IsNullOrEmpty(name) ? folder : name;
             m_findWindow?.SetFolderAvailable(true);
             Post(new { cmd = "folderOpened", root = folder, name = string.IsNullOrEmpty(name) ? folder : name });
@@ -2316,7 +2636,7 @@ namespace mdew
         /// <param name="a_args">要求。Response に返す内容を設定する（設定しなければ通常の読み込み）。</param>
         private void ServeDocumentResource(object a_sender, CoreWebView2WebResourceRequestedEventArgs a_args)
         {
-            var env = m_webView.CoreWebView2.Environment;
+            var env = ((CoreWebView2)a_sender).Environment;
             try
             {
                 var uri = new Uri(a_args.Request.Uri);
@@ -2908,6 +3228,13 @@ namespace mdew
             app.DispatcherUnhandledException += (s, e) =>
             {
                 ErrorLog.Write("画面の処理中の想定外のエラー", e.Exception);
+                // WebView2 の本体のプロセスが止まった後に、WebView2 を使ったためのエラーなら、エラーを表示せずに画面を作り直す
+                // （MainWindow.RecoverWebView。作り直した後に知らせる）
+                if (e.Exception is InvalidOperationException && app.MainWindow is MainWindow mainWindow && mainWindow.RecoverIfWebViewCrashed())
+                {
+                    e.Handled = true;
+                    return;
+                }
                 MessageBox.Show(Loc.T($"予期しないエラーが発生しました。\n\n{e.Exception.Message}\n\n詳細は {ErrorLog.FilePath} に記録しました。",
                     $"An unexpected error occurred.\n\n{e.Exception.Message}\n\nDetails were written to {ErrorLog.FilePath}."),
                     Loc.T("エラー", "Error"), MessageBoxButton.OK, MessageBoxImage.Error);

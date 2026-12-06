@@ -13,7 +13,9 @@
 //                {cmd:'copyHtml', html, text} / {cmd:'importImages', id, srcs} /
 //                {cmd:'tableSizeDialog'} / {cmd:'linkDialog', value?, edit?} / {cmd:'setLanguage', lang} /
 //                {cmd:'showMenu', name, x, y, items, buttons, keyboard, textColor} /
-//                {cmd:'confirmClose', files:[{path, markdown, images, current}]} / {cmd:'setTheme', mode}
+//                {cmd:'confirmClose', files:[{path, markdown, images, current}]} / {cmd:'setTheme', mode} /
+//                {cmd:'openNewWindow', path, anchor} / {cmd:'saveImage', src} /
+//                {cmd:'backup', current:{path, markdown}|null, pending:[{path, markdown}]} / {cmd:'crashTest', kind}
 //   host → web : {cmd:'load', path, name, docBase, markdown} /
 //                {cmd:'saved', path, name, docBase, markdown, replacements} /
 //                {cmd:'imagePasted', id, url, alt} / {cmd:'error', message} / {cmd:'focus'} / {cmd:'init', debug, tempDir, language} /
@@ -24,7 +26,9 @@
 //                {cmd:'pdfExported', ok} / {cmd:'recentFiles', files, folders} / {cmd:'imagesImported', id, urls} /
 //                {cmd:'tableSize', rows, cols} / {cmd:'linkUrl', url} /
 //                {cmd:'menuSelected', id} / {cmd:'menuClosed', name} / {cmd:'menuSwitch', name, keyboard} /
-//                {cmd:'confirmClose'} / {cmd:'theme', mode, dark, bg, fg, border, menuBg, menuFg, menuBorder, menuHover, menuHoverFg, menuSep}
+//                {cmd:'confirmClose'} / {cmd:'theme', mode, dark, bg, fg, border, menuBg, menuFg, menuBorder, menuHover, menuHoverFg, menuSep} /
+//                {cmd:'openLinkedFile', path, anchor} / {cmd:'jumpAnchor', anchor} /
+//                {cmd:'restorePending', files:[{path, markdown}]} / {cmd:'restoreDirty'}
 import { Editor, showMenu, closeMenu } from './editor.js';
 import { setJoinSoftBreaks, parseBlocks, renderBlock, imageSource, linkTarget } from './markdown.js';
 import { FolderView, pathKey } from './folder.js';
@@ -90,6 +94,7 @@ const editor = new Editor($('doc'), {
     setDirty(true);
     scheduleOutline();
     findEngine.onDocumentChanged();
+    scheduleBackup();
   },
   onOpenLink: (a_href) => openLink(a_href),
   onError: (a_message) => alert(a_message),
@@ -266,6 +271,38 @@ function hasUnsaved() {
 /** 閉じる時の確認のため、保存していない変更があるかをホストに知らせる。 */
 function syncDirtyToHost() {
   send({ cmd: 'dirty', value: hasUnsaved() });
+  scheduleBackup();
+}
+
+// ---- 編集中の内容をホストに預ける（WebView2 が止まった時に、画面を作り直して元に戻すため。Program.cs の RecoverWebView）----
+/** 最後に変更してから預けるまでの時間（ms）。入力のたびに預けると重いので、手を止めた時に預ける。 */
+const BACKUP_DELAY_MS = 1000;
+/** 預けるのを待っているタイマー。 */
+let backupTimer = 0;
+/** 最後に預けた内容（同じなら送らない）。 */
+let lastBackup = '';
+
+/** 編集中の内容を、少し後でホストに預ける（変更・保存・ファイルの切り替えのたびに呼ぶ）。 */
+function scheduleBackup() {
+  if (!host) return;
+  clearTimeout(backupTimer);
+  backupTimer = setTimeout(sendBackup, BACKUP_DELAY_MS);
+}
+
+/**
+ * 保存していない内容（開いているファイル・保存せずに置いてあるファイル）を、ホストに預ける。
+ * 保存していない変更が無ければ、空にして預ける（ホストは、開いているファイルをファイルから読み直す）。
+ */
+function sendBackup() {
+  backupTimer = 0;
+  const json = JSON.stringify({
+    cmd: 'backup',
+    current: state.dirty ? { path: state.path, markdown: currentMarkdown() } : null,
+    pending: [...pendingEdits.values()].map((p) => ({ path: p.path, markdown: p.markdown })),
+  });
+  if (json === lastBackup) return;
+  lastBackup = json;
+  host.postMessage(json);
 }
 /**
  * そのファイルに保存していない変更があるか（フォルダビューの「* 」に使う）。
@@ -950,6 +987,7 @@ function replaceSourceRange(a_start, a_end, a_text) {
 // 入力欄を編集したら未保存にし、アウトラインと検索の色を作り直す。スクロールは後ろの要素にも合わせる
 sourceArea.addEventListener('input', () => {
   setDirty(true);
+  scheduleBackup();
   sourceMarks = { matches: [], current: null };
   sourceBackdropStale = true;
   sourceBackdrop.textContent = '';
@@ -1948,6 +1986,13 @@ window.addEventListener('keydown', (e) => {
   if ('F12' === e.key && !e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); send({ cmd: 'devTools' }); return; }
   // 検証用：Ctrl+Shift+F12 で IME をオンにする（ホスト側の ForceImeOn 参照）
   if (e.ctrlKey && e.shiftKey && 'F12' === e.key) { e.preventDefault(); send({ cmd: 'imeOn' }); return; }
+  // 検証用（Debug ビルドの時だけホストが受け付ける）：Ctrl+Shift+F11 で WebView2 の本体のプロセス、Ctrl+Shift+F10 で画面の
+  // プロセスを止めて、画面を作り直して元に戻す処理（Program.cs の RecoverWebView）を確かめる
+  if (e.ctrlKey && e.shiftKey && ('F11' === e.key || 'F10' === e.key)) {
+    e.preventDefault();
+    send({ cmd: 'crashTest', kind: 'F11' === e.key ? 'browser' : 'render' });
+    return;
+  }
   if (!e.ctrlKey || e.altKey) return;
   // Ctrl+← / Ctrl+→：1つ前・後に開いていたファイルを開く（mde と同じ。文字の上の単語単位の移動の代わり）
   if (('ArrowLeft' === e.key || 'ArrowRight' === e.key) && !e.shiftKey) {
@@ -2179,6 +2224,17 @@ if (host) {
       findEngine.onDocumentLoaded();
       recordFileHistory(msg.path);
       resolveOpenWaiter(msg.path, true);
+    } else if ('restorePending' === msg.cmd) {
+      // WebView2 が止まって画面を作り直した：止まる前に預けた、保存していない内容を戻す（この後、開いていたファイルの load が
+      // 届き、そのファイルの分は load で表示する。Program.cs の RestoreAfterRecovery）
+      for (const f of msg.files || []) {
+        pendingEdits.set(pathKey(f.path), { path: f.path, markdown: f.markdown, images: imageSourcesIn(f.markdown) });
+      }
+      folderView.refresh();
+      syncDirtyToHost();
+    } else if ('restoreDirty' === msg.cmd) {
+      // 画面を作り直した：新規の文書（ファイルが無い）の保存していない内容を戻した後、未保存の印を付ける
+      setDirty(true);
     } else if ('folderOpened' === msg.cmd) {
       // フォルダを開いた（保存していない変更は、確認の上で破棄する。この後、開くファイルの load が届く）
       pendingEdits.clear();
